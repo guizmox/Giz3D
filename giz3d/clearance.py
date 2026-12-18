@@ -32,6 +32,22 @@ class Clearance:
         # Apply the same strict radius as the ground mask, highest overlap wins.
         return maximum_filter(np.asarray(im), footprint=disk, mode="constant")
 
+    def flight_field(self, radius, body_radius, max_lift):
+        """Keep a full landing buffer without extending obstacle tops over it.
+
+        The outer halo is reserved on the ground and at touchdown. Only the
+        inner footprint requires the full lift. Preserve the entire buffer of
+        objects beyond the jump limit, including unknown heights. The ARM
+        sweep scans the halo until a free landing is available.
+        """
+        if not (0 < body_radius <= radius and 1 < max_lift <= 255):
+            raise ValueError("Invalid airborne footprint or lift")
+        ground = self.expand(radius)
+        body = self.expand(body_radius)
+        halo = (ground > 0) & (ground < max_lift)
+        ground[halo] = np.maximum(1, body[halo])
+        return ground
+
 
 def pack(field):
     """Deduplicate 16 by 16 tiles. Codes 0 and 255 mean empty and permanent."""
@@ -62,3 +78,15 @@ def unpack(data, shape):
     offsets = np.frombuffer(data,'<u2',(int(ids.max())+1)*16,header).reshape(-1,16)
     rows = np.frombuffer(data,'u1',offset=header).reshape(-1,16)
     return rows[offsets[ids]].reshape(h//16,w//16,16,16).transpose(0,2,1,3).reshape(h,w)
+
+
+def contact_arc(arc, tolerance, max_extra):
+    """Bake bounded timing forgiveness for collision tests only, in simulation ticks."""
+    if len(arc) < 3 or arc[0] or arc[-1] or not isinstance(tolerance, int) or tolerance < 0 or not isinstance(max_extra, int) or max_extra < 0:
+        raise ValueError("Expected a grounded arc and nonnegative integer limits")
+    result = bytearray(arc)
+    for i in range(1, len(arc)-1):
+        if arc[i]:
+            peak = max(arc[max(0, i-tolerance):i+tolerance+1])
+            result[i] = min(peak, arc[i]+max_extra)
+    return bytes(result)

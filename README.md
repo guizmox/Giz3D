@@ -72,6 +72,10 @@ Use `python -m giz3d init out/second --shared` to follow an editable installatio
 
 See [height-aware jumps](docs/clearance.md) and [supported landings](docs/clearance.md#supported-landings) for optional ARM collision and vehicle pitch control.
 
+For wheels or a chassis resting against low surfaces, see [four-point vehicle support](docs/modules.md#four-point-vehicle-support). This optional transform follows the contact geometry independently of driving and jump physics.
+
+Version 0.2.35 lets the camera and chassis share one set of support samples. The ARM generators also include [segment tests](docs/modules.md#moving-through-a-trigger) for fast motion and an [iris transition](docs/modules.md#iris-transition) with a guaranteed black frame.
+
 ## Verify a checkout
 
 ```sh
@@ -80,4 +84,4 @@ bash tests/check.sh
 
 The check runs the unit suite, replays both games with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.31 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.35 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

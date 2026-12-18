@@ -4,7 +4,7 @@ from dataclasses import replace
 import numpy as np
 from .contact import (Grid,Raster,polyline_distance,corridor,longest_edge,
                       route,slide,swept_clear,assign_contacts,refine_contact)
-from .contact_arm import CollisionArm,bits
+from .contact_arm import CollisionArm,bits,segment_box
 from .kinetics import TickScale
 
 
@@ -89,6 +89,25 @@ class Contacts(unittest.TestCase):
         with self.assertRaises(ValueError):arm.slide({'retryProbe':'commitMove'})
         with self.assertRaises(ValueError):replace(arm,max_displacement=57)
         with self.assertRaises(ValueError):replace(arm,grid=Grid(48,32,8))
+
+    def test_segment_box(self):
+        # Different extents expose swapped axes. A segment that only
+        # touches a face or a corner must take the miss branch.
+        code=segment_box(3,7,'outside')
+        for start,end,radius in [('r0','r3',3),('r12','lr',7)]:
+            self.assertIn(f'cmp {start},#{radius}\n cmpge {end},#{radius}\n bge outside',code)
+            self.assertIn(f'cmn {start},#{radius}\n cmnle {end},#{radius}\n ble outside',code)
+        # Projection on the segment normal is 7*abs(dx) + 3*abs(dz).
+        self.assertIn('mov lr,#7\n mul r0,lr,r0\n mov lr,#3\n mla lr,r12,lr,r0',code)
+        self.assertIn('cmpge r3,lr\n bge outside',code)
+
+    def test_segment_extents(self):
+        # 16320 fits a rotated ARM immediate, 257 does not.
+        self.assertIn('cmp r12,#16320',segment_box(1,16320,'outside'))
+        for bad in (0,-1,257,16384,3.5,True):
+            for pair in [(bad,7),(3,bad)]:
+                with self.assertRaises(ValueError):
+                    segment_box(*pair,'outside')
 
     def test_units(self):
         scale=TickScale(.020)

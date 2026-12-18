@@ -53,3 +53,33 @@ class Projection:
         self.frustum()
         self.call('glMatrixMode',0x1700)
         self.active=False
+
+def perspective_q16(frustum, far, *, shift=0, depth=(0, ONE), zoom_q16=ONE):
+    """Bake a column-major GLES perspective matrix from Q16 distances.
+
+    Divide all clip coordinates including W by 2**shift for fixed-point
+    headroom. Eye-space distances and normalized coordinates stay unchanged
+    apart from rounding. A positive Q16 zoom replaces a leading eye-space
+    scale (zoom, zoom, 1) without magnifying model-view translations. It
+    preserves the optical centre of an asymmetric frustum. Check precision at the far plane for each lens.
+    """
+    l,r,b,t,n = frustum
+    lo,hi = depth
+    if not (l<r and b<t and 0<n<far<2**31 and 0<=lo<=hi<=ONE
+            and isinstance(shift,int) and 0<=shift<=16):
+        raise ValueError('Invalid projection parameters')
+    if type(zoom_q16) is not int or not 0 < zoom_q16 < 2**31:
+        raise ValueError('Expected positive signed Q16 zoom')
+    zoom = zoom_q16 / ONE
+    scale = ONE >> shift
+    z = -(far+n)/(far-n)
+    w = -2*(n/ONE)*far/(far-n)
+    gain = (hi-lo)/ONE
+    bias = (hi+lo-ONE)/ONE
+    values = (2*n/(r-l)*zoom,0,0,0, 0,2*n/(t-b)*zoom,0,0,
+              (r+l)/(r-l),(t+b)/(t-b),gain*z-bias,-1,
+              0,0,gain*w,0)
+    q = [round(v*scale) for v in values]
+    if not q[0] or not q[5] or any(not -2**31<=v<2**31 for v in q):
+        raise ValueError('Projection outside fixed-point range')
+    return struct.pack('<16i',*q)

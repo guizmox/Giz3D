@@ -89,6 +89,7 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [`smooth`](../giz3d/smooth.py) | Q16 camera tracks, open Catmull-Rom splines and length-based segment timing. |
 | [`spatial`](../giz3d/spatial.py) | Offline compiler for two indexed streams and an ARM fixed-point visibility pass. |
 | [`strip_lod`](../giz3d/strip_lod.py) | Offline U16 triangle-strip indices for tiled backdrops and other ribbons. |
+| [`support`](../giz3d/support.py) and [`support_arm`](../giz3d/support_arm.py) | [Four-point vehicle support](#four-point-vehicle-support) over a base terrain. |
 | [`support_points`](../giz3d/support_points.py) | Offline extremal source vertices for preserving small parts during LOD. |
 | [`surface_atlas`](../giz3d/surface_atlas.py) | One fixed-function material for many articulated meshes. UVs shared between poses. |
 | [`system_ce`](../giz3d/system_ce.py) | Gizmondo shell and storage events, ARMv4T. SDK SysMessages and GPS. |
@@ -133,9 +134,60 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 - [test_project](../giz3d/test_project.py)
 - [test_render](../giz3d/test_render.py)
 - [test_shoreline](../giz3d/test_shoreline.py)
+- [test_support](../giz3d/test_support.py)
 - [test_system_ce](../giz3d/test_system_ce.py)
 - [test_terrain_camera](../giz3d/test_terrain_camera.py)
 - [test_textures](../giz3d/test_textures.py)
 - [test_visibility](../giz3d/test_visibility.py)
 - [test_wart_arm](../giz3d/test_wart_arm.py)
 
+
+## Fixed-point perspective
+
+Use `depth.perspective_q16(symmetric(576, 396, 297), 28000 * ONE, shift=2)` to bake a 64-byte column-major matrix for `glLoadMatrixx`. The shift divides all four clip coordinates by four before perspective division. This trades coefficient precision for headroom in a combined fixed-point matrix. It cannot prevent overflow in an earlier model-view calculation. Use the same shift for every pass of a camera. The optional Q16 depth interval remaps near and far, including a constant interval for a background. Validate seams and depth precision on the device.
+
+Pass `zoom_q16=round(1.68 * ONE)` to bake a uniform lens zoom. Remove the corresponding leading X/Y scale from the view matrix. Keep object scales in place. Apply the same zoom to normal, sky and depth override projections and use the narrower field of view for culling. This keeps eye-space translations smaller without adding runtime work. Check combined matrix range separately. The default is unity.
+
+## Four-point vehicle support
+
+Use this optional layer for a grounded vehicle near low, sloping surfaces. It adjusts the rendered body while the game retains control of blocking, movement, jumping and camera placement. Compute terrain height and slope separately. Supply static XYZ triangles with Y measured above the local ground at each vertex. Keep moving objects and stacked road decks in their own systems.
+
+```python
+from giz3d.contact import Grid
+from giz3d.support import Chassis, raster, encode, decode
+
+grid = Grid(256, 192, 4, (-512, -384))
+body = Chassis(half_width=24, front=40, rear=24, reach=32)
+faces = [[(-64, 0, 0), (64, 0, 0), (0, 32, 80)]]
+field = raster(grid, body, faces, patch=8, quantum=2)
+bank = encode(grid, body, field)
+assert (decode(grid, bank) == field).all()
+samples = [field[grid.cell(x, z)] for x, z in body.contacts(0)]
+lift, pitch, roll = body.pose(*samples)
+```
+
+The centre sets a lower bound for lift. The rear and the two front points determine pitch and roll. Host yaw is in radians, with zero facing +Z and a positive turn toward +X. Output angles are in degrees. The rasterizer clips triangles to the reachable height range, rejects vertical faces and keeps the highest eligible band per cell. Set `patch` in world units to account for clearance between the model and the blocking footprint. Use zero for point contacts. A nonzero patch adds edge smoothing at build time.
+
+For ARMv4T, use whole 16 × 16 tiles with a power-of-two width in tiles and a power-of-two cell size. Store the encoded field at a halfword-aligned address. Generate `support_arm.transform(emit, call, add, grid, body, prefix="car")` inside the vehicle matrix after yaw and the ground shadow. Each emitted block needs a distinct label prefix. Skip it in flight. Supply integer X and Z relative to the grid origin in r0 and r1, a heading from 0 to 255 in r2 and the field address in r3. The block uses r0–r3, r9, r10, r12 and lr. The allocator must provide writable scratch storage. Follow the normal GLES calling convention and restore the vehicle matrix after drawing.
+
+An out-of-bounds centre skips the transform. Individual out-of-bounds samples contribute zero. A tile flag skips all four lookups far from support. A raised pose adds one translation and up to two rotations, with no extra geometry submissions. Heading offsets and both angle tables are generated on the host. A single height layer cannot resolve an overpass and the road below it at the same time.
+
+### Sharing a pose with the camera
+
+Use `pose = support_arm.sample(emit, add, grid, body, prefix="car")` with the same registers as `transform`. One query stores the lift and two slope differences in writable memory. Pass `highest=True` to `Chassis` to lift the body to its highest contact. The default retains the weighted lift.
+
+Emit `pose.follow(emit, call)` after view rotation, before pushing the world matrix. Feed the adjusted world Y translation to the visibility tests too. Emit `pose.apply(emit, call)` after drawing the ground shadow inside the vehicle matrix. Skip both uses if sampling was skipped this frame. A zero lift makes the stored slopes invalid. Use the existing `transform` entry point when only the model needs the pose.
+
+## Moving through a trigger
+
+[contact_arm.segment_box](../giz3d/contact_arm.py) emits a strict local XZ segment test. Use it after rejecting distant objects and checking height. Load the previous local X and Z in r0 and r12, the new pair in r3 and lr. The fragment consumes all four registers. It falls through when the segment enters the open box and branches to `miss` on a miss or a tangent.
+
+Pass positive ARM immediate half-extents to `segment_box(half_x, half_z, miss)`. Limit coordinates and extents to a magnitude of 16383 for signed products. The caller tracks relative motion, invalidates history on discontinuities and chooses how to handle a hit.
+
+## Iris transition
+
+[iris_arm.Iris](../giz3d/iris_arm.py) uses a zero-initialized, word-aligned r8-relative countdown. Choose `Iris(slot=offset, steps=32)` for 32 simulation ticks per half. At setup, call `upload(call, add, texture, size, alpha)` with a square A8 mask, transparent centre and opaque borders. Store the bytes from `coords(half_u, half_v, cutoff)` using the asset allocator. The half-spans select the part of the mask visible at full opening. Below the cutoff all vertices sample the opaque corner.
+
+Emit `begin()` once to close the iris. During an active transition load the nonzero countdown into r0 and emit `advance(skip)` once per fixed update. Only the step reaching full black falls through to the scene change. The countdown waits there until a draw acknowledges it. Zero means idle.
+
+Call `draw(emit, call, texture, rect, uv, prefix)` in the HUD pass with a unique prefix, a full-screen four-vertex XYZ strip in Q16 and the UV table address. Disable depth, texturing and blending first, with vertex and colour arrays enabled. An active draw emits one strip and leaves the model-view matrix at identity, colour white, blending and texturing off, and the colour array enabled. Reset vertex pointers before another draw.

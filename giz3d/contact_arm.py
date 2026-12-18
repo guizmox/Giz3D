@@ -223,3 +223,48 @@ tryZ:
  and lr,lr,r1
  cmp lr,#0
  bne {blocked}''',names)
+
+
+def segment_box(half_x, half_z, miss):
+    """Emit a strict 2D segment test in a box's local coordinates.
+
+    r0,r12 and r3,lr are the endpoints. All four are scratch. Hits fall
+    through. Restrict coordinates and half-extents to ±16383 so signed
+    products and the sum of both projected radii fit in 32 bits.
+    """
+    if any(type(n) is not int or not 1<=n<=16383 or not immediate(n)
+           for n in (half_x,half_z)):
+        raise ValueError('Expected positive ARM immediate half-extents up to 16383')
+    # Separating axes are the box axes and the segment normal. Early outs
+    # cover the common case of motion entirely on one side of the box.
+    return f""" cmp r0,#{half_x}
+ cmpge r3,#{half_x}
+ bge {miss}
+ cmn r0,#{half_x}
+ cmnle r3,#{half_x}
+ ble {miss}
+ cmp r12,#{half_z}
+ cmpge lr,#{half_z}
+ bge {miss}
+ cmn r12,#{half_z}
+ cmnle lr,#{half_z}
+ ble {miss}
+ sub r0,r0,r3
+ sub r12,r12,lr
+ mul r3,r12,r3
+ rsb r3,r3,#0
+ mla r3,r0,lr,r3
+ cmp r3,#0
+ rsblt r3,r3,#0
+ cmp r0,#0
+ rsblt r0,r0,#0
+ cmp r12,#0
+ rsblt r12,r12,#0
+ mov lr,#{half_z}
+ mul r0,lr,r0
+ mov lr,#{half_x}
+ mla lr,r12,lr,r0
+ @ A point inside the box already passed both axis tests.
+ cmp lr,#1
+ cmpge r3,lr
+ bge {miss}"""

@@ -66,7 +66,7 @@ def build(title,draw,*,setup=None,keys='',interval=33,background=(27,50,62),
         services.init(shell,msg)
         context=setup(image,call) if setup else None
         image.pool()
-        services.scene_pump(keys)
+        services.scene_pump(keys(services.held, context) if callable(keys) else keys)
         call('GetTickCount')
         emit(' mov r11,r0')
         call('glClear',0x4100)

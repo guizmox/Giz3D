@@ -7,6 +7,7 @@ tmp=$(mktemp -d "$PWD/giz3d.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 python -m unittest discover -s giz3d -t .
 python tests/visibility.py
+python tests/playthrough.py
 python -m giz3d check
 python -m giz3d demo "$tmp/mesh"
 python -m giz3d init "$tmp/local"

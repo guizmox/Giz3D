@@ -22,3 +22,6 @@ def detail(tile,settings):
  out=a+settings['sharpness']*(a-low)+settings['relief']*(dx*.38+dy*.62)
  k=settings['clip']
  return np.clip(out,-k,k)
+
+from .game import (Game, Scene, Mesh, Object3D, Track, Vehicle, Character,
+                   ChaseCamera, FirstPersonCamera, BoxCollider, Trigger)

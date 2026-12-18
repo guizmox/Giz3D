@@ -31,6 +31,26 @@ Open `out/first/main.py` to change the four faces of the starter mesh. Run the l
 
 Each project uses the same root executable name. Keep test cards separate. The first scene is self-contained and requires no proprietary game files.
 
+## Start a playable game
+
+After installation, choose either starter. Each command pair creates a standalone project and builds its SD and PocketHLE packages in the project's `output` directory.
+
+| [Ridge Run](giz3d/templates/racing.py) | [Signal Yard](giz3d/templates/fps.py) |
+| --- | --- |
+| ![Car approaching the starting line](docs/racing.png) | ![Target range in the courtyard](docs/fps.png) |
+| Hold Play to accelerate. Steer with Left and Right. Down brakes and reverses. Collect six gems. | Walk with Up and Down. Turn with Left and Right. Press Play for each shot. Find all six targets. |
+
+Both images show the first frame from the ARM preview at 320 × 240. Press Square (Stop) to reset either scene.
+
+```sh
+python -m giz3d init out/race --template racing
+python out/race/main.py
+python -m giz3d init out/range --template fps
+python out/range/main.py
+```
+
+Edit `main.py` and rebuild. The [game API guide](docs/high-level.md) covers custom objects, movement, collision, events and the rendering tradeoff. Both starters target 20 fps.
+
 ## Try the examples
 
 ```sh
@@ -56,6 +76,6 @@ Use `python -m giz3d init out/second --shared` to follow an editable installatio
 bash tests/check.sh
 ```
 
-The check runs the unit suite, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
+The check runs the unit suite, replays both games with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.26 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.27 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

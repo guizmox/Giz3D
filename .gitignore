@@ -9,3 +9,4 @@ out/
 *.vhd
 *.exe
 *.EXE
+output/

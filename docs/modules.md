@@ -6,6 +6,11 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 
 | Module | Purpose |
 | --- | --- |
+| [game](../giz3d/game.py) | [Game API](high-level.md), OBJ import and scene definitions. |
+| [game_arm](../giz3d/game_arm.py) | ARM simulation, collision map, controls, events and HUD. |
+| [game_visibility](../giz3d/game_visibility.py) | Static geometry grouping and horizontal visibility. |
+| [starter_assets](../giz3d/starter_assets.py) | Procedural starter art and level construction. |
+| [test_game](../giz3d/test_game.py) | API and ARM behavior checks. See also [full playthroughs](../tests/playthrough.py). |
 | [`__init__`](../giz3d/__init__.py) | Offline geometry, tiling and rendering policy. No runtime dependency on Python. |
 | [`__main__`](../giz3d/__main__.py) | Portable offline tools. Run python -m giz3d --help. |
 | [`angular`](../giz3d/angular.py) | Conservative 16-sector skip words. No changes to child order or index payload. |

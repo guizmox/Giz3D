@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "giz3d"
-version = "0.2.26"
+version = "0.2.27"
 description = "Giz3D — a fixed-point 3D engine and native ARM build tools for the Gizmondo"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["numpy>=2.0", "scipy>=1.13", "Pillow>=10"]
 
 [tool.setuptools]
-packages = ["giz3d"]
+packages = ["giz3d", "giz3d.templates"]
 
 [tool.setuptools.package-data]
 giz3d = ["*.json"]

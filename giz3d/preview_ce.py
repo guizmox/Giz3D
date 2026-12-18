@@ -4,9 +4,11 @@ Run in a fresh process. Only a subset of the generated instructions and GLES
 calls is supported. No clock, filesystem or device access from the guest.
 """
 from .wince import ordinals
-def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None):
+def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,inputs=None,observe=None,draw_stats=None):
  """Send optional named shell notifications or SD events at frame boundaries."""
  if frames<1 or dt<1:raise ValueError('frames and step must be positive')
+ # inputs maps frame numbers to sequences of key-down (+) and key-up (-) events.
+ changes={k:list(v) for k,v in (inputs or {}).items()}
  keys=dict(keys or {})
  notifications=dict(notifications or {})
  expected=min([frames]+[i for i,k in keys.items() if k==27 and 0<=i<frames])
@@ -146,11 +148,15 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None):
     wr(x+4,257);wr(x+8,pending_up);pending_up=None;return 1
    if notifications.get(frames_done) in messages:
     wr(x+4,messages[notifications.pop(frames_done)]);wr(x+8,0);wr(x+12,0);return 1
+   if changes.get(frames_done):
+    key=changes[frames_done].pop(0)
+    wr(x+4,256 if key>0 else 257);wr(x+8,abs(key));return 1
    if frames_done not in keys:return 0
    pending_up=keys.pop(frames_done)
    wr(x+4,256);wr(x+8,pending_up);return 1
   if k=='eglSwapBuffers':
    assert calls>0
+   if observe is not None:observe(frames_done,rd)
    if callback is not None:
     raw=(C.c_ubyte*(320*240*3))()
     G.glReadPixels(0,0,320,240,6407,5121,raw)
@@ -190,6 +196,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None):
    assert (x,y,w)==(4,5121,12)
    G.glColorPointer(x,y,w,ptr(h))
   elif k=='glDrawElements':
+   if draw_stats is not None:draw_stats(frames_done,x,y)
    assert w==5123 and h+2*y<=dataEnd
    G.glDrawElements(x,y,w,ptr(h));calls+=1
   elif k=='glDrawArrays':

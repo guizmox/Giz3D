@@ -23,8 +23,12 @@ def export(directory,name,result,*,files=None,product=None):
         archive.writestr(zipfile.ZipInfo(name+'.vhd'),vhd,compress_type=zipfile.ZIP_DEFLATED)
     return exe
 
-def create(directory,*,shared=False):
+def create(directory,*,shared=False,template="basic"):
     """Create a new source folder without overwriting an existing project."""
+    if template not in ("basic", "racing", "fps"):
+        raise ValueError("Unknown starter template")
+    templates = Path(__file__).parent / "templates"
+    source = TEMPLATE if template == "basic" else (templates / (template+".py")).read_text()
     root=Path(directory)
     root.mkdir(parents=True,exist_ok=False)
     if not shared:
@@ -33,7 +37,8 @@ def create(directory,*,shared=False):
         for src in Path(__file__).parent.iterdir():
             if src.is_file() and src.suffix in ('.py','.json') and not src.name.startswith('test_'):
                 shutil.copyfile(src,dest/src.name)
-    (root/'main.py').write_text(TEMPLATE,encoding='utf-8')
+        shutil.copytree(templates, dest / 'templates', ignore=shutil.ignore_patterns('__pycache__'))
+    (root/'main.py').write_text(source,encoding='utf-8')
     (root/'requirements.txt').write_text('numpy>=2.0\nscipy>=1.13\nPillow>=10\n')
 
 TEMPLATE='''"""Starter scene. Run python main.py and open the output directory."""

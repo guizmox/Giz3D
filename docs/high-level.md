@@ -1,4 +1,4 @@
-# Building a game with Giz3D 0.2.27
+# Building a game with Giz3D 0.2.28
 
 Follow the [host setup](../README.md#build-your-first-scene) first. Use the [racing](../giz3d/templates/racing.py) or [first-person](../giz3d/templates/fps.py) starter for a playable level. For a minimal experiment save the following as `drive.py` and run `python drive.py` from the checkout.
 

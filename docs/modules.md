@@ -30,6 +30,7 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [`compact_api`](../giz3d/compact_api.py) | Share repeated constant GLES calls. Original BL still owns LR, helper tail calls import. |
 | [`config`](../giz3d/config.py) | Validate a complete build profile and provide parameter bounds. |
 | [`console_ui`](../giz3d/console_ui.py) | One blocking dialog stack for CE notifications, SD and options. |
+| [clearance](../giz3d/clearance.py) and [clearance_arm](../giz3d/clearance_arm.py) | [Height-aware jumps](clearance.md) for swept collision grids. |
 | [`contact`](../giz3d/contact.py) | Static XZ collision maps and offline route/contact queries. |
 | [`contact_arm`](../giz3d/contact_arm.py) | Generate ARMv4T point, swept rectangle and slide probes on collision grids. |
 | [`depth`](../giz3d/depth.py) | GLES 1.x projection offsets without changing the hardware depth range. |

@@ -1,0 +1,7 @@
+{
+ "mesh":{"triangles":424,"foot_fraction":0.042,"front_fraction":0.064,"axis":2,"direction":1,"lod_targets":[312,210,112],"distances":[2650,4520,6650,10240],"bands":[290,290,290,512]},
+ "surface":{"sharpness":0.82,"relief":0.32,"clip":2.35},
+ "camera":{"heights":[265,500],"margin":1},
+ "lights":{"halo":0.31,"focus":78,"beam_start":0.27},
+ "budget":{"triangles":5200,"draws":100,"upload_bytes":4018184}
+}

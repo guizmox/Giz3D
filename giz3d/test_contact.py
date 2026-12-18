@@ -1,0 +1,101 @@
+"""Asset-free contact, navigation, fixed-point and ARM code generation checks."""
+import unittest
+from dataclasses import replace
+import numpy as np
+from .contact import (Grid,Raster,polyline_distance,corridor,longest_edge,
+                      route,slide,swept_clear,assign_contacts,refine_contact)
+from .contact_arm import CollisionArm,bits
+from .kinetics import TickScale
+
+
+class Contacts(unittest.TestCase):
+    def test_packed(self):
+        g=Grid(10,4,8,(-40,-16))
+        mask=np.zeros(g.shape,bool)
+        mask[0,[0,7,9]]=True
+        self.assertEqual(g.pack(mask),bytes((129,2))+bytes(6))
+        np.testing.assert_array_equal(g.unpack(g.pack(mask)),mask)
+        self.assertEqual(g.cell(-41,-1),(1,-1))
+        r,c,u,v=g.local(-36,-12,90,1)
+        self.assertTrue((r>=0).all() and (c>=0).all())
+        np.testing.assert_allclose(u,-r*8,atol=1e-8)
+        np.testing.assert_allclose(v,c*8,atol=1e-8)
+
+    def test_raster(self):
+        g=Grid(32,32,1)
+        r=Raster(g)
+        tri=np.array([[0.,0.,0.],[8.,8.,0.],[8.,8.,8.]])
+        self.assertTrue(np.isinf(r.clearance()).all())
+        r.polygon(tri,cutoff=4)
+        self.assertEqual(r.clearance()[0,0],4)
+        self.assertEqual(r.clearance()[2,6],0)
+        edge,length=longest_edge(tri)
+        self.assertAlmostEqual(length,np.sqrt(128))
+        r.line(edge)
+        r.disc(20,20,2)
+        self.assertEqual(r.clearance()[0,0],0)
+        self.assertEqual(r.clearance()[20,20],0)
+        self.assertEqual(polyline_distance(5,3,[(0,0),(0,0),(10,0)]),3)
+        self.assertTrue(corridor(5,3,[(0,0),(10,0)],3,3,6))
+        self.assertFalse(corridor(5,3,[(0,0),(10,0)],2,3,6))
+
+    def test_sweep(self):
+        mask=np.zeros((8,16),bool)
+        mask[2,8]=True
+        clear=lambda a,b:swept_clear(mask,a,b)
+        self.assertFalse(clear((2,6),(2,9)))
+        self.assertFalse(clear((2,9),(2,6)))
+        self.assertFalse(clear((4,5),(-1,5)))
+        self.assertEqual(slide((1,6),(4,9),clear),(1,9))
+        mask[1,8]=True
+        self.assertEqual(slide((1,6),(4,9),clear),(4,6))
+        mask[2,6]=True
+        self.assertEqual(slide((1,6),(4,9),clear),(1,6))
+
+    def test_path(self):
+        ok=np.ones((5,6),bool)
+        ok[0,1]=ok[1,0]=False
+        self.assertEqual(route(ok,(0,0),(4,5)),[])
+        self.assertEqual(route(ok,(1,0),(2,2)),[])
+        self.assertEqual(route(ok,(0,0),(4,5),corner_cut=True)[-1],(4,5))
+        ok[:,1]=True
+        path=route(ok,(0,0),(4,5))
+        self.assertEqual(path[0],(0,0))
+        self.assertTrue(all(swept_clear(~ok,a,b) for a,b in zip(path,path[1:])))
+
+    def test_claims(self):
+        g=Grid(24,24,1)
+        coarse=np.ones((6,6),np.uint8)
+        y,x=np.indices(coarse.shape)*4
+        blocked=np.zeros_like(coarse,bool)
+        blocked[2,2]=True
+        lab,owners=assign_contacts(coarse,blocked,(0,0),coarse*0,[(8,8)],x,y,4)
+        self.assertEqual(owners.sum(),1)
+        self.assertEqual(owners[2,2],0)
+        free=np.ones(g.shape,bool)
+        free[8,8]=False
+        self.assertEqual(refine_contact(g,4,free,lab>0,owners,2,8,8,3,4),1)
+        self.assertEqual(owners[2,2],2)
+        self.assertEqual(owners.sum(),3)
+        self.assertIsNone(refine_contact(g,4,free,lab>0,owners,2,8,8,3,4))
+
+    def test_asm(self):
+        arm=CollisionArm(Grid(64,32,8,(-256,-128)),(-128,-64),16,20,24,48)
+        self.assertEqual(bits(),bytes((1,2,4,8,16,32,64,128)))
+        self.assertIn('blt sweepBox',arm.guard(128,256))
+        self.assertIn('asr #19',arm.object_probe(128,256,'end'))
+        self.assertIn('add r9,r9,#8',arm.sweep(128,256))
+        self.assertIn('b retry',arm.slide({'retryProbe':'retry'}))
+        with self.assertRaises(ValueError):arm.slide({'retryProbe':'commitMove'})
+        with self.assertRaises(ValueError):replace(arm,max_displacement=57)
+        with self.assertRaises(ValueError):replace(arm,grid=Grid(48,32,8))
+
+    def test_units(self):
+        scale=TickScale(.020)
+        self.assertEqual(scale.speed(50),256)
+        self.assertEqual(scale.acceleration(2500),256)
+        self.assertEqual(scale.turn(180),655)
+        self.assertEqual(scale.loss(.25,50,8),64)
+        self.assertEqual(scale.split(50,13),(3,3))
+        self.assertEqual(scale.split(1000,13,80),(4,13))
+        with self.assertRaises(ValueError):TickScale(0)

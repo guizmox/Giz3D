@@ -70,7 +70,7 @@ python examples/viaduct.py out/viaduct --offset 16
 
 Use `python -m giz3d init out/second --shared` to follow an editable installation. The default command copies the engine into the new project, freezing that project's source version. Both commands refuse to overwrite an existing folder.
 
-See [height-aware jumps](docs/clearance.md) for the optional ARM collision extension.
+See [height-aware jumps](docs/clearance.md) and [supported landings](docs/clearance.md#supported-landings) for optional ARM collision and vehicle pitch control.
 
 ## Verify a checkout
 
@@ -80,4 +80,4 @@ bash tests/check.sh
 
 The check runs the unit suite, replays both games with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.28 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.31 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

@@ -8,25 +8,31 @@ import struct
 
 
 def skeleton(tracks,order=(0,1,2),*,skin=False):
-    """Tracks contain parent, inverse bind, bind, Euler radians, translations."""
+    """Tracks contain parent, inverse bind, bind, Euler radians or local matrices, translations."""
     world=[]
     if sorted(order)!=[0,1,2]: raise ValueError('Euler axes')
     for parent,inv,bind,angles,translation in tracks:
         n=len(angles)
         if parent>=len(world) or (world and n!=len(world[0])):
             raise ValueError('parent order or inconsistent sample count')
-        if np.shape(angles)!=(n,3) or np.shape(translation)!=(n,3) or n==0:
+        if np.shape(translation)!=(n,3) or n==0:
             raise ValueError('track data')
         m=np.tile(np.asarray(bind,float),(n,1,1))
-        for j in order:
-            c=np.cos(angles[:,j])
-            s=np.sin(angles[:,j])
-            l,r=(j+1)%3,(j+2)%3
-            rotation=np.tile(np.eye(4),(n,1,1))
-            rotation[:,l,l]=rotation[:,r,r]=c
-            rotation[:,l,r]=-s
-            rotation[:,r,l]=s
-            m=m@rotation
+        if np.shape(angles)==(n,3,3):
+            # Absolute local basis, already expressed in the parent's frame.
+            m[:,:3,:3]=angles
+        elif np.shape(angles)==(n,3):
+            for j in order:
+                c=np.cos(angles[:,j])
+                s=np.sin(angles[:,j])
+                l,r=(j+1)%3,(j+2)%3
+                rotation=np.tile(np.eye(4),(n,1,1))
+                rotation[:,l,l]=rotation[:,r,r]=c
+                rotation[:,l,r]=-s
+                rotation[:,r,l]=s
+                m=m@rotation
+        else:
+            raise ValueError('expected Euler triples or local 3x3 matrices')
         m[:,:3,3]=translation
         world.append(world[parent]@m if parent>=0 else m)
     if not world: raise ValueError('empty skeleton')

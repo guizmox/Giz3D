@@ -133,3 +133,26 @@ Run `python -m giz3d budget run.log`. The command compares peak counts with the 
 Run `bash tests/check.sh` from the checkout. The script creates and removes a unique working directory. The preview is intended for trusted Giz3D builds and implements a subset of ARM, OpenGL and Windows CE behavior. It cannot certify hardware performance or application compliance.
 
 For a distributable Python wheel, run `python -m pip wheel --no-deps . -w dist`. Install the wheel in a separate environment and run `python -m giz3d init out/check --shared` from outside the source tree to exercise the installed package.
+
+## Offline animation, paths and shadows
+
+These Python helpers prepare assets on the build machine. They add no per-frame processing to the device.
+
+- `giz3d.animation.skeleton` accepts a rotation track per joint. Use an array of shape (frames, 3) for Euler radians applied to the bind basis, or (frames, 3, 3) for a complete local basis in the parent frame. Supply translation separately. Both forms can coexist in one hierarchy. List parents before children.
+- `giz3d.smooth.segment_times` returns normalized times for each spline knot. Use these to give longer segments more time. The parameter still varies linearly inside a segment. Set `include_end=False` only for paths authored with half-open sampling.
+- `giz3d.shadow.projected_shadow` produces an RGBA8 image for a ground quad. Supply a list of vertex and triangle arrays. Each layer specifies lateral offsets per unit of height, blur in bake pixels and opacity. The caller chooses placement and rendering.
+
+```python
+import numpy as np
+from giz3d.smooth import segment_times, spline
+from giz3d.shadow import projected_shadow
+
+nodes = np.array([[0., 0.], [1., 2.], [7., 2.]])
+times = segment_times(nodes)
+u = np.interp(np.linspace(0, 1, 60), times, np.linspace(0, 1, len(nodes)))
+positions = spline(nodes, u)
+
+mesh = ([[-1, 1, -1], [1, 1, -1], [0, 1, 1]], [[0, 1, 2]])
+shadow = projected_shadow([mesh], ground=0, bounds=(-2, -2, 2, 2),
+                          size=(32, 32), layers=[(0.1, -0.2, 3, 140)])
+```

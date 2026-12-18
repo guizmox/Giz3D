@@ -14,7 +14,7 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [`__init__`](../giz3d/__init__.py) | Offline geometry, tiling and rendering policy. No runtime dependency on Python. |
 | [`__main__`](../giz3d/__main__.py) | Portable offline tools. Run python -m giz3d --help. |
 | [`angular`](../giz3d/angular.py) | Conservative 16-sector skip words. No changes to child order or index payload. |
-| [`animation`](../giz3d/animation.py) | Offline palette skinning, time sampling and quantized rigid or deformable poses. |
+| [`animation`](../giz3d/animation.py) | Palette skinning with Euler and local matrix tracks, time sampling and quantized poses. |
 | [`arm_detail`](../giz3d/arm_detail.py) | Emit ARM level selection with pressure-aware thresholds. |
 | [`arm_passes`](../giz3d/arm_passes.py) | Generate GLES 1.0 pass transitions. The caller owns all state and register offsets. |
 | [`arm_visibility`](../giz3d/arm_visibility.py) | Emit ARMv4T visibility checks for full and overhead views. |
@@ -85,7 +85,8 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [`scene`](../giz3d/scene.py) | Small indexed RGB mesh and fixed-point CE scene host, without external assets. |
 | [`seams`](../giz3d/seams.py) | Reindex reduced meshes without crossing a material boundary. |
 | [`shoreline`](../giz3d/shoreline.py) | Offline cutout surfaces and sparse XZ contacts for fixed-function renderers. |
-| [`smooth`](../giz3d/smooth.py) | Generate independent Q16 tracks for an ARMv4T camera. |
+| [`shadow`](../giz3d/shadow.py) | Bake a soft RGBA8 footprint from Y-up meshes with configurable projection, blur and opacity. |
+| [`smooth`](../giz3d/smooth.py) | Q16 camera tracks, open Catmull-Rom splines and length-based segment timing. |
 | [`spatial`](../giz3d/spatial.py) | Offline compiler for two indexed streams and an ARM fixed-point visibility pass. |
 | [`strip_lod`](../giz3d/strip_lod.py) | Offline U16 triangle-strip indices for tiled backdrops and other ribbons. |
 | [`support_points`](../giz3d/support_points.py) | Offline extremal source vertices for preserving small parts during LOD. |
@@ -108,6 +109,7 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 ## Test modules
 
 - [test_animation](../giz3d/test_animation.py)
+- [test_baking](../giz3d/test_baking.py)
 - [test_audio](../giz3d/test_audio.py)
 - [test_budget24](../giz3d/test_budget24.py)
 - [test_contact](../giz3d/test_contact.py)

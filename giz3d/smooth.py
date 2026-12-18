@@ -62,3 +62,25 @@ def spline(points,t):
  i=f.astype(int);a,b,c,d=points[np.clip(i[:,None]+np.arange(-1,3),0,len(points)-1)].transpose(1,0,2)
  w=(f-i)[:,None]
  return b+.5*w*(c-a+w*(2*a-5*b+4*c-d+w*(3*b-3*c+d-a)))
+
+
+def segment_times(points, *, samples=32, include_end=True):
+    """Normalized knot times proportional to sampled open spline lengths.
+
+    Use include_end=False for assets timed on half-open segment samples.
+    Interpolating between knots preserves uniform parameter steps per segment.
+    """
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 2 or len(points)<2 or not np.isfinite(points).all():
+        raise ValueError('Expected at least two finite control points')
+    if type(samples) is not int or samples<2:
+        raise ValueError('Expected at least two samples per segment')
+    n = len(points)-1
+    curve = spline(points, np.arange(samples*n)/(samples*n)).reshape(n,samples,-1)
+    if include_end:
+        curve = np.concatenate((curve,points[1:,None,:]),axis=1)
+    lengths = np.linalg.norm(np.diff(curve,axis=1),axis=2).sum(1)
+    if np.any(lengths<=0):
+        raise ValueError('Zero length spline segment')
+    distance = np.r_[0,np.cumsum(lengths)]
+    return distance/distance[-1]

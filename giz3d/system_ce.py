@@ -160,7 +160,11 @@ dispatch:''')
   c('DispatchMessageW',self.msg)
   e(f' b pump\n{skip}:\n b pump')
   self.i.pool()
-  self.routines()
+  sound=getattr(self.i,'sound',None)
+  if sound:
+   self.routines(enter=lambda:sound.switch(self.i,'Pause'),
+                 leave=lambda:sound.switch(self.i,'Restart'))
+  else:self.routines()
   e('modalExit21:\n b shutdown\nframe:')
   self.poll()
   wince.check_media(c,e,self.shell,'present','sceneRemove21')

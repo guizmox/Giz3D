@@ -6,6 +6,21 @@ Giz3D builds native 3D applications for the **Gizmondo**. Describe a scene in Py
 
 *The lighthouse example at 320 × 240, rendered through the desktop ARM test harness and Mesa. Its 1,577 triangles use one indexed draw.*
 
+## Startup requirement
+
+**Every game using Giz3D must display the Giz3D title card immediately after the Gizmondo Games logo.** The Giz3D card is a project requirement. Artwork approval is pending. No placeholder artwork is bundled or injected by the engine. See the [build review and boot sequence](docs/gcr.md).
+
+## Advanced examples
+
+[Movement and contacts](docs/motion.md) covers the optional WalkMotion, DriveMotion and PathContacts APIs. All three generate fixed-step ARM code.
+
+| Cold Relay | Iron Oval |
+| --- | --- |
+| ![Cold Relay at night](docs/tactical.png) | ![Iron Oval in the stadium](docs/derby.png) |
+| Engage six guards in a floodlit depot. | Score six high-speed impacts in a one-minute event. |
+
+[Build and instrument both demos](docs/showcases.md). The build packs procedural meshes, textures, original recorded scores and generated effects into each executable.
+
 ## Build your first scene
 
 The tested host is Linux x86-64 with Python 3.12. Install LLVM 17 with the ARM target and a loadable `libLLVM-17.so`, plus the DejaVu Sans Mono Bold font. The preview and integration checks also use Mesa EGL and desktop OpenGL. See the [host checks](docs/guide.md#host-checks) if a library is missing.
@@ -84,4 +99,4 @@ bash tests/check.sh
 
 The check runs the unit suite, replays both games with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.35 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.39 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

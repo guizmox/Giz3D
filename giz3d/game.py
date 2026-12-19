@@ -23,9 +23,19 @@ def _rgb(value):
 class Mesh:
     triangles: np.ndarray
     colors: np.ndarray
+    uv: np.ndarray | None = None
+
+    def _check_uv(self):
+        if self.uv is None:
+            return
+        self.uv = np.asarray(self.uv, float)
+        if (self.uv.shape != (len(self.triangles),3,2)
+                or not np.isfinite(self.uv).all() or np.max(np.abs(self.uv))>=32768):
+            raise ValueError("Expected three finite Q16 UV pairs per triangle")
 
     def __post_init__(self):
         self.triangles = np.asarray(self.triangles, float)
+        self._check_uv()
         self.colors = np.asarray(self.colors, float)
         if (self.triangles.ndim != 3 or self.triangles.shape[1:] != (3, 3)
                 or not len(self.triangles) or not np.isfinite(self.triangles).all()
@@ -74,14 +84,19 @@ class Mesh:
     def moved(self, position, yaw=0):
         c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
         return Mesh(self.triangles @ [[c,0,s],[0,1,0],[-s,0,c]]
-                    + _triple(position,"position"), self.colors)
+                    + _triple(position,"position"), self.colors, self.uv)
 
     @classmethod
     def combine(cls, *parts):
         if not parts:
             raise ValueError("No meshes to combine")
+        uv = None
+        if any(m.uv is not None for m in parts):
+            if any(m.uv is None for m in parts):
+                raise ValueError("All combined meshes must use the same vertex format")
+            uv = np.concatenate([m.uv for m in parts])
         return cls(np.concatenate([m.triangles for m in parts]),
-                   np.concatenate([m.colors for m in parts]))
+                   np.concatenate([m.colors for m in parts]),uv)
 
 
 @dataclass(eq=False)
@@ -135,6 +150,7 @@ class FirstPersonCamera:
     target: Character
     height: float = 1.65
     view_model: Mesh | None = None
+    zoom: float = 1.0
 
 
 @dataclass(eq=False)
@@ -152,6 +168,7 @@ class Trigger:
     marker: Object3D
     radius: float = 1
     event: str = "enter"
+    face_player: bool = False
 
 
 @dataclass
@@ -175,20 +192,27 @@ class Game:
     background: tuple = (105,180,215)
     scene: Scene = field(default_factory=Scene)
     culling: bool = True
+    extension: object = None
+    sound: object = None
+    grade: object = None
+    grid_size: int = 512
+    atlas: object = None
+    motion: object = None
+    contacts: object = None
 
     def add(self, *objects):
         self.scene.add(*objects)
         return self
 
-    def compile(self, name):
+    def compile(self, name, *, profile=None):
         from .game_arm import compile_game
-        return compile_game(self, name)
+        return compile_game(self, name, profile=profile)
 
-    def build(self, name, directory=None):
+    def build(self, name, directory=None, *, profile=None):
         """Export the CE executable, source listing, layout, SD ZIP and VHD."""
         import json
         from .project import export
-        result = self.compile(name)
+        result = self.compile(name, profile=profile)
         out = Path(directory) if directory is not None else Path("out") / name
         binary = export(out, name, result)
         (out/"game.json").write_text(json.dumps(result[3]["game"], indent=2)+"\n")

@@ -17,4 +17,4 @@ for x, z in [(-14, -8), (0, -36), (14, -15), (14, 12), (0, 36), (-10, 32)]:
     game.add(Trigger(token(x, z), radius=2.4))
 
 if __name__ == "__main__":
-    game.build("RidgeRun", Path(__file__).parent / "output")
+    game.build("RidgeRun", Path(__file__).parent / "output", profile=Path(__file__).with_name("gcr.json") if Path(__file__).with_name("gcr.json").exists() else None)

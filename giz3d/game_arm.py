@@ -7,9 +7,12 @@ from .game import (Mesh, Object3D, Vehicle, Character, ChaseCamera,
                    FirstPersonCamera, BoxCollider, Trigger, _triple, _rgb)
 from .scene import build, ColorMesh, ONE
 from .game_visibility import draw_static
+from .contacts import _Contacts, PathContacts
+from .motion import WalkMotion, DriveMotion
+from .grade import Grade
+from copy import copy
 
 SCALE = 64
-EDGE = 64
 CELL = .25
 WALL, BLOCK = 64, 128
 # Q16 meters, Q16 heading steps (256 per turn), Q16 meters per 10 ms.
@@ -32,16 +35,19 @@ def _pack(mesh):
     valid = np.any(np.cross(xyz[:,1]-xyz[:,0], xyz[:,2]-xyz[:,0]) != 0, axis=1)
     if not valid.all():
         raise ValueError("Degenerate triangle at 1/64 m resolution. Increase mesh scale.")
-    return ColorMesh.from_faces(xyz,mesh.colors)
+    return ColorMesh.from_faces(xyz,mesh.colors,mesh.uv)
 
 
-def _map(boxes, triggers, actor, camera):
-    # The border stops both movement and rays. Sloped geometry remains visual.
-    pos = (np.arange(512)+.5)*CELL-EDGE
+def _map(boxes, triggers, actor, camera, size=512):
+    if type(size)!=int or size not in (256,512):
+        raise ValueError("Use a 256 or 512 cell grid")
+    extent = size*CELL/2
+    # The border stops both movement and rays in the XZ plane.
+    pos = (np.arange(size)+.5)*CELL-extent
     x,z = pos[None,:],pos[:,None]
     radius = actor.radius
-    edge = EDGE-max(radius, .5)  # Guard the fastest 10 ms step before indexing.
-    grid = np.zeros((512,512),dtype='u1')
+    edge = extent-max(radius, .5)  # Guard the fastest 10 ms step before indexing.
+    grid = np.zeros((size,size),dtype='u1')
     grid[(abs(x)>=edge)|(abs(z)>=edge)] = BLOCK
     grid[[0,-1],:] |= WALL
     grid[:,[0,-1]] |= WALL
@@ -62,31 +68,35 @@ def _map(boxes, triggers, actor, camera):
             raise ValueError("Use a non-solid Object3D as the marker")
         _between("trigger radius", t.radius, .25, 16)
         u,_,v = _triple(t.marker.position,"marker")
+        if t.face_player and max(abs(u),abs(v))>=extent:
+            raise ValueError("Facing marker must be centred inside the grid")
         zone = (x-u)**2+(z-v)**2 <= t.radius**2
         zone &= (grid & (WALL if t.event=="shoot" else BLOCK))==0
         if not zone.any() or (grid[zone] & 63).any():
             raise ValueError(f"Trigger {i} is blocked, outside the map or overlaps another trigger")
         grid[zone] |= i
     u,_,v = _triple(actor.position,"spawn")
-    col,row = (round(float(n)*ONE)//16384+256 for n in (u,v))
-    if not (0<=row<512 and 0<=col<512) or grid[row,col] & BLOCK:
+    col,row = (round(float(n)*ONE)//16384+size//2 for n in (u,v))
+    if not (0<=row<size and 0<=col<size) or grid[row,col] & BLOCK:
         raise ValueError("Spawn is outside the map or inside an obstacle")
     return grid.tobytes()
 
 
 def _lookup(grid, x, z):
+    grid,size=grid
     # r3 receives flags. Callers start inside the guarded map.
     return f""" mov r2,{x},asr #14
- add r2,r2,#256
+ add r2,r2,#{size//2}
  mov r3,{z},asr #14
- add r3,r3,#256
- add r2,r2,r3,lsl #9
+ add r3,r3,#{size//2}
+ add r2,r2,r3,lsl #{size.bit_length()-1}
  ldr r3, ={grid}
  ldrb r3,[r3,r2]"""
 
 
-def _simulation(image, state, held, grid, actor, triggers, initial):
+def _simulation(image, state, held, grid, actor, triggers, initial, extension, size):
     # Every tick integrates 10 ms, with a 100 ms catch-up cap.
+    motion=image.motion
     vehicle = isinstance(actor, Vehicle)
     turn = round(actor.turn_rate * 256*ONE / 36000)
     speed = round((actor.max_speed/3.6 if vehicle else actor.speed)*ONE/100)
@@ -104,7 +114,7 @@ gameRestart:
  ldr r2,[r0,r1]
  str r2,[r8,r1]
  add r1,r1,#4
- cmp r1,#112
+ cmp r1,#{size}
  blt gameRestart
 gameClock:
  ldr r0,[r8,#24]
@@ -122,8 +132,12 @@ gameClock:
 gameTick:
  cmp r10,#10
  blt gameDone
- sub r10,r10,#10
- ldrb r0,[r9,#39]
+ sub r10,r10,#10""")
+    if extension:
+        extension.tick(image, grid, triggers)
+    if image.contacts:
+        image.contacts.tick(image,extension,motion.grade_table)
+    e(f""" ldrb r0,[r9,#39]
  ldrb r1,[r9,#37]
  sub r0,r0,r1
  ldr r1, ={turn}
@@ -131,7 +145,9 @@ gameTick:
  ldrb r0,[r9,#{13 if vehicle else 38}]
  ldrb r1,[r9,#40]
  sub r0,r0,r1""")
-    if vehicle:
+    if vehicle and motion:
+        motion.engine(image,actor,speed)
+    elif vehicle:
         accel = max(1, round(actor.acceleration * ONE / 10000))
         e(f""" ldr r1,[r8,#12]
  cmp r0,#0
@@ -164,6 +180,8 @@ gameLimit:
     else:
         e(f""" ldr r3, ={speed}
  mul r1,r0,r3""")
+    if motion:
+        motion.controls(image)
     e(f""" str r1,[r8,#12]
  ldr r0,[r8,#8]
  add r0,r0,r2
@@ -174,14 +192,17 @@ gameLimit:
  mov r0,r0,lsr #16
  and r0,r0,#255
  ldr r2, ={table}
- add r12,r2,r0,lsl #3
- ldr r0,[r12]
+ add r12,r2,r0,lsl #3""")
+    if motion and vehicle:
+        motion.tyres(image)
+    else:
+        e(""" ldr r0,[r12]
  ldr r2,[r12,#4]
  mul r3,r0,r1
  mov r0,r3,asr #14
  mul r3,r2,r1
  mov r1,r3,asr #14""")
-    if vehicle:
+    if vehicle and not motion:
         e(""" ldr r2,[r8,#12]
  cmp r2,#0
  streq r2,[r8,#16]
@@ -195,22 +216,37 @@ gameLimit:
  mul r12,r2,r3
  add r{reg},r{reg},r12,asr #8
  str r{reg},[r8,#{off}]""")
+    if image.contacts:
+        image.contacts.impulse(image)
+    if vehicle and hasattr(extension,'impulse'):
+        extension.impulse(image)
     e(f""" ldr r12,[r8]
  add r0,r0,r12
  ldr r12,[r8,#4]
 {_lookup(grid,'r0','r12')}
  tst r3,#128
  streq r0,[r8]
- movne r2,#0
- strne r2,[r8,#16]
- ldr r0,[r8]
+""")
+    if motion and vehicle:
+        motion.wall(image,0)
+    else:
+        e(' movne r2,#0\n strne r2,[r8,#16]')
+    e(f""" ldr r0,[r8]
  add r1,r1,r12
 {_lookup(grid,'r0','r1')}
  tst r3,#128
  streq r1,[r8,#4]
- movne r2,#0
- strne r2,[r8,#20]
- ldr r1,[r8,#4]""")
+""")
+    if motion and vehicle:
+        motion.wall(image,1)
+    else:
+        e(' movne r2,#0\n strne r2,[r8,#20]')
+    e(' ldr r1,[r8,#4]')
+    if motion:
+        if vehicle:
+            motion.suspension(image,motion.grade_table)
+        else:
+            motion.moved(image)
     if vehicle:
         e(""" ldr r2,[r8,#16]
  ldr r3,[r8,#20]
@@ -236,12 +272,14 @@ gameLimit:
 gameDone:
  str r10,[r8,#28]""")
     if any(t.event=='shoot' for t in triggers):
+        recoil=f' mov r0,#983040\n str r0,[r8,#{motion.b+24}]' if motion else ''
         # Trace from eye to first active target or wall in 1/8 m increments.
         e(f""" ldr r0,[r8,#32]
  cmp r0,#0
  beq gameRender
  mov r0,#0
  str r0,[r8,#32]
+{recoil}
  ldr r1,[r8,#8]
  add r1,r1,#32768
  mov r1,r1,lsr #16
@@ -306,7 +344,7 @@ def _hud(image,call,events,aim):
     call('glEnable',0xb71)
 
 
-def compile_game(game,name):
+def compile_game(game,name,*,profile=None):
     if not re.fullmatch('[a-zA-Z0-9_-]+',name):
         raise ValueError("Use a simple ASCII game name")
     if type(game.target_fps) is not int or not 10<=game.target_fps<=60:
@@ -351,18 +389,62 @@ def compile_game(game,name):
         raise ValueError("Each trigger owns a separate marker. Add only the trigger.")
     world=_pack(Mesh.combine(*statics))
     avatar=_pack(actor.mesh) if chase else None
-    grid=_map(boxes,triggers,actor,camera)
+    grid=_map(boxes,triggers,actor,camera,game.grid_size)
     weapon=_pack(camera.view_model) if not chase and camera.view_model is not None else None
-    markers=[_pack(_mesh(t.marker)) for t in triggers]
+    markers=[_pack(t.marker.mesh if t.face_player else _mesh(t.marker)) for t in triggers]
+    extension=game.extension
+    motion=copy(game.motion)
+    grade=game.grade
+    if motion is not None:
+        if not isinstance(motion,DriveMotion if chase else WalkMotion):
+            raise ValueError("Motion and actor must match")
+        if chase and grade is None:
+            grade=Grade([(-64,0),(64,0)])
+    for part in (world,avatar,weapon,*markers):
+        if part and (part.stride==20)!=(game.atlas is not None):
+            raise ValueError("UV meshes and a shared atlas must be supplied together")
     start=bytearray(112)
+    if extension:
+        start.extend(extension.initial)
+        if len(start)>252 or len(start)%4:
+            raise ValueError('Extension state must be word aligned and at most 140 bytes')
+    if motion:
+        motion.b=len(start)
+        start.extend(bytes(motion.size))
+    if game.contacts is not None:
+        if not isinstance(motion,DriveMotion) or not isinstance(game.contacts,PathContacts):
+            raise ValueError("PathContacts requires DriveMotion")
+        contact_base=len(start)
+        start.extend(bytes(_Contacts.size))
     struct.pack_into('<iii',start,0,round(u*ONE),round(v*ONE),round(actor.yaw%360*256*ONE/360)%16777216)
     meta=dict(fields=FIELDS, target_fps=game.target_fps, events=len(triggers),
               static_triangles=len(world.indices)//6, grid_bytes=len(grid))
 
     def setup(image,call):
+        image.motion=motion
+        image.contacts=None
+        if game.contacts is not None:
+            image.contacts=game.contacts.bind(image,contact_base)
+            meta['contacts']={k:getattr(image.contacts,k) for k in
+                              ('clock','timer','index','strength','point','kick')}
+        if motion:
+            meta['motion']=dict(type=type(motion).__name__,offset=motion.b)
+            motion.begin(image)
+        if extension:
+            extension.setup(image,call)
+        if game.atlas:
+            game.atlas.upload(image,call)
+        if game.sound:
+            image.sound=game.sound
+            game.sound.start(image)
         state=image.add(start)
         meta['address']=state
-        return dict(state=state,initial=image.add(start),grid=image.add(grid))
+        if grade:
+            meta['grade']=grade.bake(image)
+            if extension: extension.grade_table=meta['grade']
+            if motion: motion.grade_table=meta['grade']
+        if extension: extension.state=state
+        return dict(state=state,initial=image.add(start),grid=(image.add(grid),game.grid_size))
 
     def keys(held,ctx):
         ctx['held']=held
@@ -382,31 +464,121 @@ def compile_game(game,name):
  streq r2,[r1,#36]"""
 
     def draw(image,call,ctx):
-        _simulation(image,ctx['state'],ctx['held'],ctx['grid'],actor,triggers,ctx['initial'])
+        _simulation(image,ctx['state'],ctx['held'],ctx['grid'],actor,triggers,ctx['initial'],extension,len(start))
+        if motion and not chase:
+            motion.bank(image,call)
         if chase:
             call('glRotatex',round(camera.pitch*ONE),ONE,0,0)
+        elif extension and hasattr(extension,'look'):
+            extension.look(image,call)
         call('glTranslatex',0,-round(camera.height*SCALE*ONE),
              -round(camera.distance*SCALE*ONE) if chase else 0)
-        if avatar:
+        if motion:
+            if chase:
+                motion.camera(image,call)
+            else:
+                motion.head(image,call)
+        if game.atlas:
+            game.atlas.begin(call)
+        if avatar and not grade:
             avatar.draw(image,call)
-        image.emit(' ldr r0,[r8,#8]\n add r0,r0,#32768\n mov r1,r0,lsr #16\n and r1,r1,#255\n ldr r2, =92160\n mul r0,r1,r2')
+        if motion:
+            image.emit(""" ldr r0,[r8,#8]
+ mov r1,r0,lsr #6
+ mov r2,#90
+ mul r0,r1,r2""")
+        else:
+            image.emit(' ldr r0,[r8,#8]\n add r0,r0,#32768\n mov r1,r0,lsr #16\n and r1,r1,#255\n ldr r2, =92160\n mul r0,r1,r2')
+        if avatar and grade:
+            image.emit(' mov r9,r0')
         call('glRotatex','r0',0,ONE,0)
+        if avatar and grade:
+            call('glPushMatrix')
+            if not motion:
+                grade.load(image,meta['grade'],'r0',4)
+                call('glRotatex','r0',ONE,0,0)
+            image.emit(' rsb r0,r9,#0')
+            call('glRotatex','r0',0,ONE,0)
+            if motion:
+                motion.running_gear(image,call,_pack,game.atlas)
+                motion.chassis(image,call)
+            avatar.draw(image,call)
+            call('glPopMatrix')
         image.emit(' ldr r0,[r8]\n ldr r2,[r8,#4]\n rsb r0,r0,#0\n rsb r2,r2,#0\n mov r0,r0,lsl #6\n mov r2,r2,lsl #6')
-        call('glTranslatex','r0',-round(y*SCALE*ONE),'r2')
-        meta['batches']=draw_static(image,call,world,camera,game.culling)
+        if grade:
+            grade.load(image,meta['grade'],'r1')
+            image.emit(f' ldr r3, ={-round(y*SCALE*ONE)}\n sub r1,r3,r1')
+        call('glTranslatex','r0','r1' if grade else -round(y*SCALE*ONE),'r2')
+        meta['batches']=draw_static(image,call,world,camera,game.culling,getattr(motion,"lag",None))
+        facing=any(t.face_player for t in triggers)
+        if facing:
+            # Two-metre bearing bins cover deltas within a 128 m grid.
+            z,x=np.mgrid[-64:64,-64:64]
+            bearings=image.add(np.rint(np.arctan2(x+.5,z+.5)*128/math.pi).astype('i1').tobytes())
+        pose=getattr(extension,"marker_pose",None)
         for i,marker in enumerate(markers):
-            if i%10==0:
+            if i%(2 if pose else 5 if facing else 10)==0:
                 image.pool()
-            image.emit(f' ldrb r0,[r8,#{48+i}]\n cmp r0,#0\n bne skipMarker{i}')
+            if not (pose and triggers[i].face_player):
+                image.emit(f' ldrb r0,[r8,#{48+i}]\n cmp r0,#0\n bne skipMarker{i}')
+            if triggers[i].face_player:
+                x,y0,z=triggers[i].marker.position
+                call('glPushMatrix')
+                call('glTranslatex',*(round(v*SCALE*ONE) for v in (x,y0,z)))
+                image.emit(f''' ldr r0,[r8]
+ ldr r1,[r8,#4]
+ ldr r2, ={round(x*ONE)}
+ ldr r3, ={round(z*ONE)}
+ sub r0,r0,r2
+ sub r1,r1,r3
+ mov r0,r0,asr #17
+ mov r1,r1,asr #17
+ add r0,r0,#64
+ add r1,r1,#64
+ add r0,r0,r1,lsl #7
+ ldr r1, ={bearings}
+ ldrb r2,[r1,r0]
+ ldr r1, =92160
+ mul r0,r2,r1''')
+                if pose:
+                    pose(image,call,i,triggers[i])
+                else:
+                    call('glRotatex','r0',0,ONE,0)
             marker.draw(image,call)
+            if triggers[i].face_player:
+                call('glPopMatrix')
             image.emit(f'skipMarker{i}:')
+        if game.atlas:
+            game.atlas.end(call)
+        if extension:
+            image.pool()
+            extension.world(image,call)
         if weapon is not None:
             call('glClear',0x100)
             call('glLoadIdentity')
+            if motion:
+                motion.hands(image,call)
+            if hasattr(extension,'view'):
+                extension.view(image,call)
+            if game.atlas:
+                game.atlas.begin(call)
             weapon.draw(image,call)
-        _hud(image,call,triggers,not chase)
+            if game.atlas:
+                game.atlas.end(call)
+            if hasattr(extension,'after_view'):
+                extension.after_view(image,call)
+        if extension:
+            image.pool()
+            extension.hud(image,image.panels)
+        else:
+            _hud(image,call,triggers,not chase)
 
+        if game.sound:
+            game.sound.pump(image)
+
+    zoom=getattr(camera,'zoom',1)
+    _between('zoom',zoom,1,1.5)
     result=build(name,draw,keys=keys,setup=setup,interval=round(1000/game.target_fps),
-                 lens=(8,6,4.5,16000),background=tuple(_rgb(game.background)))
+                 profile=profile,lens=(8,6/zoom,4.5/zoom,16000),background=tuple(_rgb(game.background)))
     result[3]['game']=meta
     return result

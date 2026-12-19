@@ -13,4 +13,4 @@ for x, z, angle in [(0, -3, 0), (-4, 0, -27), (4, 0, 27),
     game.add(Trigger(bullseye(x, z, angle), radius=.95, event="shoot"))
 
 if __name__ == "__main__":
-    game.build("SignalYard", Path(__file__).parent / "output")
+    game.build("SignalYard", Path(__file__).parent / "output", profile=Path(__file__).with_name("gcr.json") if Path(__file__).with_name("gcr.json").exists() else None)

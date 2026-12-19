@@ -47,3 +47,33 @@ def paired_lights(baseline,spacing,tip,lift,length,width,tail=None,near_clearanc
   beam(data,x,baseline,tip-offset,width,length,cone,near_clearance)
   if tail is not None:vertical(data,x,lift,tail,*rear)
  return bytes(data),len(data)//80*6
+
+
+def upload(image,call,texture=403):
+    """One RGB565 page for additive lights. Call during scene setup."""
+    call('glBindTexture',3553,texture)
+    for param in (10240,10241):
+        call('glTexParameterx',3553,param,9729)
+    call('glTexImage2D',3553,0,6407,256,64,0,6407,33635,image.add(falloff().tobytes()))
+
+
+def draw(image,call,data,texture=403):
+    """Draw up to 256 additive quads after opaque geometry, keeping depth tests."""
+    if not data or len(data)%80 or len(data)>256*80:
+        raise ValueError("Expected 1..256 light quads")
+    v=image.add(data)
+    call('glBindTexture',3553,texture)
+    call('glEnable',3553)
+    call('glEnable',3042)
+    call('glBlendFunc',1,1)
+    call('glDepthMask',0)
+    call('glEnableClientState',0x8078)
+    call('glVertexPointer',3,5122,20,v)
+    call('glColorPointer',4,5121,20,v+8)
+    call('glTexCoordPointer',2,5132,20,v+12)
+    call('glDrawElements',4,len(data)//80*6,5123,image.add(split_indices(len(data)//80)))
+    call('glDisableClientState',0x8078)
+    call('glDepthMask',1)
+    call('glBlendFunc',770,771)
+    call('glDisable',3042)
+    call('glDisable',3553)

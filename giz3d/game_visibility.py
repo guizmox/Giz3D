@@ -17,7 +17,7 @@ def groups(mesh, camera):
     dx,dz = np.sin(yaw),-np.cos(yaw)
     # Visible points satisfy both dot products + vertical and distance terms >= 0.
     planes = np.rint(Q*np.stack([k*dx-dz,k*dz+dx,k*dx+dz,k*dz-dx],axis=1)).astype('<i4')
-    xyz = np.frombuffer(mesh.vertices,'<i2').reshape(-1,6)[:,:3].astype(float)/64
+    xyz = np.frombuffer(mesh.vertices,'<i2').reshape(-1,mesh.stride//2)[:,:3].astype(float)/64
     faces = np.frombuffer(mesh.indices,'<u2').reshape(-1,3)
     coords = xyz[faces]
     tiles = np.floor(coords.mean(axis=1)[:,[0,2]]/24)
@@ -38,11 +38,10 @@ def groups(mesh, camera):
     return planes,clusters
 
 
-def draw_static(image, call, mesh, camera, enabled):
+def draw_static(image, call, mesh, camera, enabled, lag=None):
     planes,clusters = groups(mesh,camera)
     vertex=image.add(mesh.vertices)
-    call('glVertexPointer',3,5122,12,vertex)
-    call('glColorPointer',4,5121,12,vertex+8)
+    mesh.bind(call,vertex)
     if not enabled:
         data=b''.join(g[-1] for g in clusters)
         call('glDrawElements',4,len(data)//2,5123,image.add(data))
@@ -52,8 +51,10 @@ def draw_static(image, call, mesh, camera, enabled):
                      for x,z,pad,indices in clusters)
     first=image.add(records)
     # r9 addresses two normals and r10 a 20-byte record. WinCE preserves both.
-    image.emit(f""" ldr r0,[r8,#8]
- add r0,r0,#32768
+    image.emit(' ldr r0,[r8,#8]')
+    if lag is not None:
+        image.emit(f' ldr r1,[r8,#{lag}]\n sub r0,r0,r1')
+    image.emit(f""" add r0,r0,#32768
  mov r0,r0,lsr #16
  and r0,r0,#255
  ldr r9, ={table}

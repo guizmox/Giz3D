@@ -4,7 +4,7 @@ Run in a fresh process. Only a subset of the generated instructions and GLES
 calls is supported. No clock, filesystem or device access from the guest.
 """
 from .wince import ordinals
-def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,inputs=None,observe=None,draw_stats=None):
+def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,inputs=None,observe=None,draw_stats=None,audio=None,uploads=None,instructions=None):
  """Send optional named shell notifications or SD events at frame boundaries."""
  if frames<1 or dt<1:raise ValueError('frames and step must be positive')
  # inputs maps frame numbers to sequences of key-down (+) and key-up (-) events.
@@ -79,6 +79,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   assert 0x10000<=p<len(mem)
   return P(C.addressof(C.c_char.from_buffer(mem,p)))
  frames_done=0
+ previous_swap=-1
  count=0
  calls=0
  negative=False
@@ -93,12 +94,46 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
  focus=[]
  shell=[]
  finished=False
+ wave_queue=[]
+ prepared=set()
+ wave_clock=0
+ wave_paused=False
  def api(k):
-  nonlocal frames_done,count,calls,light,pending_up,wndproc,finished
+  nonlocal wave_clock,wave_paused
+
+  nonlocal previous_swap,frames_done,count,calls,light,pending_up,wndproc,finished
   a=r[:4]+[rd(r[13]+4*i) for i in range(8)]
   x,y,w,h=a[:4]
   if k in ('eglDestroySurface','eglDestroyContext','eglTerminate','DestroyWindow'):
    cleanup.append(k)
+  if k.startswith('waveOut'):
+   if k=='waveOutOpen':
+    assert rd(w)==65537 and rd(w+4)==11025 and rd(w+12)==0x80001
+    wr(x,0x7654)
+    return 0
+   assert x==0x7654
+   if k=='waveOutPrepareHeader':
+    assert w==32 and rd(y+4)==512
+    prepared.add(y)
+    wr(y+16,2)
+   elif k=='waveOutWrite':
+    assert y in prepared and y not in wave_queue
+    wave_queue.append(y)
+    wr(y+16,18)
+   elif k=='waveOutPause':wave_paused=True
+   elif k=='waveOutRestart':wave_paused=False
+   elif k=='waveOutReset':wave_queue.clear()
+   elif k=='waveOutUnprepareHeader':prepared.remove(y)
+   elif k=='waveOutClose':assert not prepared and not wave_queue
+   else:raise ValueError(k)
+   return 0
+  if k=='eglSwapBuffers' and wave_queue and not wave_paused:
+   wave_clock+=dt*11025
+   while wave_queue and wave_clock>=512000:
+    addr=wave_queue.pop(0)
+    if audio is not None:audio(bytes(mem[rd(addr):rd(addr)+512]))
+    wr(addr+16,3)
+    wave_clock-=512000
   if k=='GetLastError':return 0
   if k=='RegisterClassW':
    wndproc=rd(x+4)
@@ -156,6 +191,9 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    wr(x+4,256);wr(x+8,pending_up);return 1
   if k=='eglSwapBuffers':
    assert calls>0
+   if instructions is not None:
+    instructions(frames_done,step-previous_swap)
+    previous_swap=step
    if observe is not None:observe(frames_done,rd)
    if callback is not None:
     raw=(C.c_ubyte*(320*240*3))()
@@ -166,7 +204,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    calls=0
    return 1
   if not k.startswith('gl'):return 1
-  if k in ('glEnable','glDisable','glEnableClientState','glDisableClientState','glMatrixMode','glClear'):getattr(G,k)(x)
+  if k in ('glDepthMask','glEnable','glDisable','glEnableClientState','glDisableClientState','glMatrixMode','glClear'):getattr(G,k)(x)
   elif k=='glViewport':
    assert (x,y,w,h)==(0,0,320,240)
    G.glViewport(x,y,w,h)
@@ -175,7 +213,11 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   elif k in ('glBindTexture','glBlendFunc'):getattr(G,k)(x,y)
   elif k=='glTexParameterx':G.glTexParameteri(x,y,w)
   elif k=='glTexImage2D':
-   assert a[2:8]==[6406,128,128,0,6406,5121] and a[8]+128*128<=dataEnd
+   assert (a[2:8]==[6406,128,128,0,6406,5121] or
+           (w==6407 and a[5:8]==[0,6407,33635] and h in (1,2,4,8,16,32,64,128,256)
+            and (h==a[4] or (h,a[4])==(256,64))))
+   assert dataStart<=a[8] and a[8]+h*a[4]*(2 if a[7]==33635 else 1)<=dataEnd
+   if uploads is not None:uploads(frames_done,a[3]*a[4]*(2 if a[7]==33635 else 1))
    G.glTexImage2D(*a[:8],ptr(a[8]))
   elif k=='glColor4x':G.glColor4f(*[C.c_float(fixed(v)) for v in a[:4]])
   elif k in ('glOrthox','glFrustumx','glDepthRangex'):getattr(G,k[:-1])(*[C.c_double(fixed(v)) for v in a[:6 if k!='glDepthRangex' else 2]])
@@ -185,15 +227,19 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   elif k in ('glVertexPointer','glTexCoordPointer') and y==5132:
    # Desktop OpenGL has no GL_FIXED client arrays. Retain the converted
    # coordinates until glDrawElements has consumed the string batch.
-   assert x==2 and w==16 and dataStart<=h and h+152*16-8<=dataEnd
-   xy=(C.c_float*304)(*(fixed(rd(h+i*16+off)) for i in range(152) for off in (0,4)))
+   assert x==2 and w in (16,20) and dataStart<=h<dataEnd
+   import numpy as np
+   n=152 if w==16 else min(65536,(dataEnd-h+12)//20)
+   coords=np.ndarray((n,2),dtype='<i4',buffer=mem,offset=h,strides=(w,4))
+   values=coords.astype('f')/65536.0
+   xy=(C.c_float*(2*n)).from_buffer(values)
    arrays[k]=xy
    getattr(G,k)(2,5126,0,xy)
   elif k=='glVertexPointer':
-   assert (x,y,w) in ((3,5122,12),(2,5122,4)),(x,y,w,h,hex(r[14]))
+   assert (x,y,w) in ((3,5122,12),(3,5122,20),(2,5122,4)),(x,y,w,h,hex(r[14]))
    G.glVertexPointer(x,y,w,ptr(h))
   elif k=='glColorPointer':
-   assert (x,y,w)==(4,5121,12)
+   assert (x,y)==(4,5121) and w in (12,20)
    G.glColorPointer(x,y,w,ptr(h))
   elif k=='glDrawElements':
    if draw_stats is not None:draw_stats(frames_done,x,y)
@@ -201,11 +247,12 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    G.glDrawElements(x,y,w,ptr(h));calls+=1
   elif k=='glDrawArrays':
    assert (x,y,w)==(5,0,4)
+   if draw_stats is not None:draw_stats(frames_done,x,w)
    G.glDrawArrays(x,y,w);calls+=1
   else:raise ValueError(k)
   assert G.glGetError()==0,k
   return 1
- for step in range(frames*10000+20000):
+ for step in range(frames*24000+20000):
   if pc==0xf000ff04:
    if focus:
     r[:4]=[1,focus.pop(0),0,0]
@@ -220,6 +267,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    assert frames_done==expected and cleanup==['eglDestroySurface','eglDestroyContext','eglTerminate','DestroyWindow']
    E.eglMakeCurrent(D,None,None,None)
    E.eglDestroyContext(D,ctx);E.eglDestroySurface(D,s);E.eglTerminate(D)
+   assert not prepared and not wave_queue
    assert not events,events
    result=dict(frames=frames_done,draws=count,steps=step)
    if levels:result['brightness']=levels

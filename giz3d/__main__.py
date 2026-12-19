@@ -86,7 +86,7 @@ def main():
  sub=parser.add_subparsers(dest='cmd',required=True)
  init=sub.add_parser('init',help='Create a standalone Gizmondo project')
  init.add_argument('out')
- init.add_argument('--template', choices=('basic','racing','fps'), default='basic')
+ init.add_argument('--template', choices=('basic','racing','fps','tactical','derby'), default='basic')
  init.add_argument('--shared',action='store_true',help='Use the installed engine instead of copying it')
  sub.add_parser('params',help='List settings and bounds')
  sub.add_parser('check',help='Validate a profile').add_argument('file',nargs='?')

@@ -25,3 +25,7 @@ def detail(tile,settings):
 
 from .game import (Game, Scene, Mesh, Object3D, Track, Vehicle, Character,
                    ChaseCamera, FirstPersonCamera, BoxCollider, Trigger)
+
+from .motion import DriveMotion, WalkMotion
+from .grade import Grade
+from .contacts import PathContacts

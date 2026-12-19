@@ -65,7 +65,9 @@ modal21:
  str r9,[r12,#60]''')
  active()
  c('GetTickCount')
- e(f' ldr r1, ={sb}\n str r0,[r1,#40]\n'+enter)
+ e(f' ldr r1, ={sb}\n str r0,[r1,#40]')
+ if callable(enter):enter()
+ else:e(enter)
  select(14,'power21');select(15,'focusWait21');select(10,'readLight21')
  e(' b drawPanel21\nrepaint21:\n mov r9,r0\n mov r10,#0\n b drawPanel21')
  # Switch through the SDK broadcast, preserve all CE messages even while
@@ -405,7 +407,8 @@ restore21:
  mov r0,#0
  str r0,[r1,#32]''')
  if restore:restore()
- e(leave)
+ if callable(leave):leave()
+ else:e(leave)
  c('GetTickCount')
  e(f''' ldr r1, ={sb}
  ldr r2,[r1,#40]

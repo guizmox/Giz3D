@@ -1,13 +1,20 @@
 """Project bootstrap and reproducible export. Does not read external assets."""
 from pathlib import Path
 import json,re,shutil,zipfile
+from . import gcr
 from .fat16 import build_sd,build_vhd,verify_vhd
 
 def export(directory,name,result,*,files=None,product=None):
     """Write a linked scene, optional asset bank and matching disk images."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+',name):
         raise ValueError('use a simple file stem')
-    exe,layout,asm,_=result
+    exe,layout,asm,metadata=result
+    review=metadata.get('gcr') if isinstance(metadata,dict) else None
+    if review:
+        code=review['identity']['product']
+        if code and product and product!=code:
+            raise ValueError('Product directory disagrees with gcr.json')
+        product=code or product
     exe=bytes(exe)
     sd=build_sd(exe,files,product=product)
     vhd=build_vhd(exe,files,product=product)
@@ -21,11 +28,16 @@ def export(directory,name,result,*,files=None,product=None):
     (out/(name+'.vhd')).write_bytes(vhd)
     with zipfile.ZipFile(out/(name+'-PocketHLE.zip'),'w') as archive:
         archive.writestr(zipfile.ZipInfo(name+'.vhd'),vhd,compress_type=zipfile.ZIP_DEFLATED)
+    if review:
+        report=gcr.packaged(review,product,files)
+        (out/'gcr-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     return exe
 
 def create(directory,*,shared=False,template="basic"):
     """Create a new source folder without overwriting an existing project."""
-    if template not in ("basic", "racing", "fps"):
+    titles=dict(basic='FirstScene',racing='RidgeRun',fps='SignalYard',
+                tactical='Cold Relay',derby='Iron Oval')
+    if template not in titles:
         raise ValueError("Unknown starter template")
     templates = Path(__file__).parent / "templates"
     source = TEMPLATE if template == "basic" else (templates / (template+".py")).read_text()
@@ -38,6 +50,7 @@ def create(directory,*,shared=False,template="basic"):
             if src.is_file() and src.suffix in ('.py','.json') and not src.name.startswith('test_'):
                 shutil.copyfile(src,dest/src.name)
         shutil.copytree(templates, dest / 'templates', ignore=shutil.ignore_patterns('__pycache__'))
+    (root/'gcr.json').write_text(json.dumps(gcr.defaults(titles[template]),indent=2)+'\n')
     (root/'main.py').write_text(source,encoding='utf-8')
     (root/'requirements.txt').write_text('numpy>=2.0\nscipy>=1.13\nPillow>=10\n')
 
@@ -62,6 +75,6 @@ def draw(image, call, context):
 
 if __name__ == '__main__':
     directory = Path(__file__).resolve().parent/'output'
-    export(directory, name, build(name, draw))
+    export(directory, name, build(name, draw, profile=directory.parent/'gcr.json'))
     print('Verified SD and VHD images in', directory)
 '''

@@ -46,7 +46,7 @@ class ReviewTests(unittest.TestCase):
         addr=report['game']['address']
         history=[]
         audio=[]
-        result=run(bytes(binary),10,dt=50,inputs={1:[13],2:[-13],6:[17],7:[-17]},
+        result=run(bytes(binary),10,dt=50,files=report["card"],inputs={1:[13],2:[-13],6:[17],7:[-17]},
                    keys={4:122},observe=lambda i,r:history.append(r(addr+40)),audio=audio.append)
         self.assertIn(1,history)
         self.assertEqual(history[-1],0)
@@ -57,7 +57,7 @@ class ReviewTests(unittest.TestCase):
         binary,_,_,report=game.compile('Patrol')
         addr=report['game']['address']
         history=[]
-        run(bytes(binary),30,dt=50,inputs={1:[13],2:[-13],17:[39],22:[-39],26:[17],27:[-17]},
+        run(bytes(binary),30,dt=50,files=report["card"],inputs={1:[13],2:[-13],17:[39],22:[-39],26:[17],27:[-17]},
             observe=lambda i,r:history.append(tuple(r(addr+j) for j in (40,112,160,164))))
         self.assertEqual(history[25][0],1)
         self.assertGreater(history[25][1]-history[25][2],60)
@@ -73,12 +73,14 @@ class ReviewTests(unittest.TestCase):
         kick=fields['kick']
         history=[]
         events={1:[13],19:[37],23:[-13],43:[13],59:[-37],68:[37,-13],89:[13]}
-        run(bytes(binary),146,dt=50,inputs=events,
+        run(bytes(binary),146,dt=50,files=report["card"],inputs=events,
             observe=lambda i,r:history.append(tuple(r(addr+j) for j in (40,fields['timer'],kick,kick+4))))
         hit=next(i for i,row in enumerate(history) if row[0])
         self.assertGreater(history[hit][1],0)
         self.assertTrue(any(history[hit][2:]))
-        self.assertEqual(history[-1],(1,0,0,0))
+        # A pursuing opponent can score several distinct contacts on this route.
+        self.assertTrue(any(row[1:]==(0,0,0) for row in history[hit+1:]))
+        self.assertGreaterEqual(history[-1][0],1)
 
     def test_six_falls_and_result(self):
         from copy import deepcopy
@@ -111,10 +113,22 @@ hitsDone:""")
         totals=[0]*26
         def draw(i,mode,n):
             totals[i]+=n//3 if mode==4 else n-2
-        run(bytes(binary),26,dt=50,draw_stats=draw,
+        run(bytes(binary),26,dt=50,files=report["card"],draw_stats=draw,
             observe=lambda i,r:history.append(tuple(r(addr+j) for j in (40,124,112,200))))
         self.assertEqual(history[6][:2],(6,0))
         self.assertEqual(history[-1][:2],(6,1))
         self.assertGreaterEqual(history[-1][2]-history[-1][3],60)
         self.assertLessEqual(max(totals),3800)
         self.assertGreaterEqual(totals[-1],totals[0])
+
+    def test_downhill_burst_stops_at_floor(self):
+        from .templates.tactical import game
+        binary,_,_,report=game.compile('Slope')
+        addr=report['game']['address']
+        history=[]
+        run(bytes(binary),10,dt=50,files=report['card'],inputs={1:[13],7:[-13]},
+            observe=lambda i,r:history.append((r(addr+40),r(addr+132),r(addr+156))))
+        self.assertEqual(history[1][0],1)
+        self.assertEqual(history[3][1],25)
+        self.assertLess(history[3][2],4*65536)
+        self.assertEqual(history[-1][0],1)

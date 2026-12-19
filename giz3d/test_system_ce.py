@@ -8,6 +8,59 @@ from .preview_ce import run
 
 
 class GizmondoServicesTest(unittest.TestCase):
+    def test_preview_compare_flags(self):
+        # MI probes the wrapped sign, LT the signed comparison including
+        # overflow. HI requires carry and a nonzero result, even after CMN.
+        cases = [('cmp', 0, 1, 1|4),
+                 ('cmp', 0x80000000, 1, 2|4),
+                 ('cmp', 1, 1, 8),
+                 ('cmn', 1, 1, 0),
+                 ('cmn', 0x7fffffff, 1, 1),
+                 ('cmn', 0x80000000, 0xffffffff, 2|4),
+                 ('cmn', 0xffffffff, 1, 8),
+                 ('cmn', 0xffffffff, 2, 2)]
+        triangle = ColorMesh.from_faces([[(0,0,0),(1,0,0),(0,1,0)]], [(255,255,255)])
+        def draw(image, call, _):
+            output = image.add(bytes(4*len(cases)))
+            image.emit(f' ldr r3, ={output}')
+            for i,(op,a,b,_) in enumerate(cases):
+                image.emit(f''' ldr r0, ={a}
+ ldr r1, ={b}
+ mov r2,#0
+ {op} r0,r1
+ orrmi r2,r2,#1
+ orrhi r2,r2,#2
+ orrlt r2,r2,#4
+ orreq r2,r2,#8
+ str r2,[r3,#{i*4}]''')
+            draw.output = output
+            triangle.draw(image,call)
+
+        binary = bytes(build('Compare',draw)[0])
+        masks = []
+        run(binary,1,observe=lambda i,rd:masks.extend(rd(draw.output+j*4) for j in range(len(cases))))
+        self.assertEqual(masks,[mask for _,_,_,mask in cases])
+
+    def test_modal_excludes_game_time(self):
+        from .test_game import scene
+        binary, _, _, report = scene().compile('Pause')
+        base = report['game']['address']
+
+        def replay(keys, frames, alerts=None, advance=1):
+            history = []
+            run(bytes(binary), frames, dt=50, keys=keys, notifications=alerts,
+                inputs={advance:[38]}, observe=lambda i,rd:history.append(rd(base+4)))
+            return history
+
+        motion = replay({}, 4)
+        self.assertNotEqual(motion[1], motion[2])
+        for keys, alerts in (({2:112,3:13}, {}), ({3:13}, {2:'LOWBATERY_MSG'})):
+            visited = replay(keys, 5, alerts)
+            self.assertEqual(visited[2], motion[1])
+            self.assertEqual(visited[3:], motion[2:])
+        # A panel before the first simulation frame must leave the clock unarmed.
+        self.assertEqual(replay({0:112,1:13}, 3, advance=2)[1:], motion[:2])
+
     def test_api_ordinals(self):
         ordinals = wince.ordinals()
         self.assertEqual(len(set(ordinals.values())), len(ordinals))

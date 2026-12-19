@@ -109,7 +109,9 @@ Start with conservative object bounds that include all visible poses. A shared p
 
 The scene host defaults to 33 ms. Set `interval=50` for a 20 Hz target. If rendering exceeds the interval, the host skips the sleep. Use the timing helpers in [pacing](../giz3d/pacing.py) when implementing adaptive detail. Keep simulation time independent of the number of frames drawn.
 
-The optional budget command accepts logs supplied by the application. Each `VIEW` record contains an integer identifier, draw count and triangle count. Include a texture byte record and a completion marker.
+Run `python -m giz3d budget out/*/output/*metrics.csv` to check the [showcase replays](showcases.md). Each CSV reports frame submissions, texture traffic and the simulated ARM step distribution after startup. These counts do not measure elapsed time.
+
+The budget command also accepts logs supplied by the application. Each `VIEW` record contains an integer identifier, draw count and triangle count. Include a texture byte record and a completion marker.
 
 ```text
 Texture bytes 3000000

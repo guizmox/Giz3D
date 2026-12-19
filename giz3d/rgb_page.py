@@ -1,4 +1,5 @@
 """One fixed-function RGB565 page for indexed UV meshes."""
+from giz3d.hog import asset
 from dataclasses import dataclass
 import numpy as np
 from .materials import rgb565
@@ -35,7 +36,7 @@ class Page:
                     channel=(blocks>>shift)&mask
                     pixels|=((channel.sum(axis=(1,3))+2)//4).astype('<u2')<<shift
             n=len(pixels)
-            call('glTexImage2D',3553,level,6407,n,n,0,6407,33635,image.add(pixels.tobytes()))
+            call('glTexImage2D',3553,level,6407,n,n,0,6407,33635,asset(image,'surface.rgb565',pixels.tobytes()))
 
     def begin(self,call):
         call('glBindTexture',3553,self.texture)

@@ -1,8 +1,9 @@
 """Optional fixed-step motion emitters. All offsets are relative to the game state."""
+from giz3d.hog import asset
+from dataclasses import dataclass
 import math
 import struct
 from .scene import ONE
-from .grade import Grade
 
 
 def follow(e,reg,slot,shift):
@@ -15,38 +16,114 @@ def follow(e,reg,slot,shift):
  str {reg},[r8,#{slot}]""")
 
 
+@dataclass(frozen=True)
+class Spring:
+    """Damped follower integrated at 100 Hz. Coefficients baked on the host."""
+    mass: float
+    stiffness: float
+    damping: float
+
+    def __post_init__(self):
+        if not all(math.isfinite(x) and x>0 for x in (self.mass,self.stiffness,self.damping)):
+            raise ValueError("Expected finite positive spring parameters")
+        if not (25<=self.stiffness/self.mass<=1600 and
+                1<=self.damping/math.sqrt(self.mass*self.stiffness)<=2.5):
+            raise ValueError("Use 5..40 rad/s and damping ratio 0.5..1.25")
+
+    def emit(self,e,position,velocity):
+        """r0 target in signed fixed point. Preserve r1 and r2. Use separate slots."""
+        # Semi-implicit Euler. Limit input range before Q10 products.
+        k=round(1024*self.stiffness/self.mass/10000)
+        d=round(1024*self.damping/self.mass/100)
+        e(f""" ldr r3,[r8,#{position}]
+ sub r0,r0,r3
+ cmp r0,#2097152
+ movgt r0,#2097152
+ cmn r0,#2097152
+ ldrlt r0, =-2097152
+ ldr r12, ={k}
+ mul lr,r0,r12
+ ldr r0,[r8,#{velocity}]
+ ldr r12, ={1024-d}
+ mla lr,r0,r12,lr
+ add lr,lr,#512
+ mov r0,lr,asr #10
+ str r0,[r8,#{velocity}]
+ add r0,r3,r0
+ str r0,[r8,#{position}]""")
+
+
 class WalkMotion:
     """Filtered turn, stride and view-model inertia."""
-    size=28
+    size=44
 
-    def __init__(self,*,stride=3.2,turn_smoothing=2,walk_smoothing=3):
+    def __init__(self,*,stride=3.2,turn_smoothing=3,walk_smoothing=3,
+                 arms=Spring(4,1100,94),head_bob=.14,
+                 acceleration=13,braking=18):
         if not 1<=stride<=5 or turn_smoothing not in range(1,6) or walk_smoothing not in range(1,6):
             raise ValueError("Expected 1..5 metre stride and smoothing shifts 1..5")
+        if not isinstance(arms,Spring) or not 0<=head_bob<=1:
+            raise ValueError("Use a Spring and a head bob factor in 0..1")
+        if not (1<=acceleration<=50 and 1<=braking<=50):
+            raise ValueError("Expected walking acceleration and braking in 1..50 m/s²")
+        self.accel=round(ONE*acceleration/10000)
+        self.brake=round(ONE*braking/10000)
+        self.arms=arms
+        self.bob=round(256*head_bob)
         self.stride=stride
         self.turn=int(turn_smoothing)
         self.walk=int(walk_smoothing)
 
     def begin(self,image):
         # One stride per 3.2 m. Separate head and weapon amplitude.
-        self.steps=image.add(b''.join(struct.pack('<ii',round(math.sin(a)*ONE*4.8),
-            round(math.sin(2*a)*ONE*3.9)) for a in (i*math.tau/64 for i in range(64))))
+        self.steps=asset(image,'stride.bin',b''.join(struct.pack('<ii',round(math.sin(a)*ONE*3.4),
+            round(math.sin(2*a-.52)*ONE*2.35)) for a in (i*math.tau/64 for i in range(64))))
 
     def controls(self,image):
         e,b=image.emit,self.b
-        follow(e,'r2',b,self.turn)
-        follow(e,'r1',b+4,self.walk)
-        e(f""" mov r0,r2
- ldr r2,[r8,#{b+8}]
- sub r3,r0,r2
- add r2,r2,r3,asr #3
- str r2,[r8,#{b+8}]
- mov r2,r0
- ldr r0,[r8]
+        # Keep inertia under steering but let a released pad settle promptly.
+        e(f''' ldr r12,[r8,#{b}]
+ cmp r2,#0
+ subeq r12,r12,r12,asr #3
+ sub r3,r2,r12
+ cmp r3,#0
+ addgt r3,r3,#{(1<<self.turn)-1}
+ add r2,r12,r3,asr #{self.turn}
+ str r2,[r8,#{b}]
+ @ Limit initial thrust, braking and reversals. Keep the low-pass tail at rest.
+ cmp r1,#0
+ addlt r1,r1,r1,asr #1
+ movlt r1,r1,asr #1
+ ldr r0,[r8,#{b+4}]
+ mul lr,r1,r0
+ cmp lr,#0
+ ldrgt r12, ={self.accel}
+ ldrle r12, ={self.brake}
+ cmp r0,#0
+ ldreq r12, ={self.accel}
+ sub r3,r1,r0
+ cmp r3,#0
+ addgt r3,r3,#{(1<<self.walk)-1}
+ mov r3,r3,asr #{self.walk}
+ cmp r3,r12
+ movgt r3,r12
+ rsb r12,r12,#0
+ cmp r3,r12
+ movlt r3,r12
+ add r1,r0,r3
+ str r1,[r8,#{b+4}]''')
+        # Forward acceleration lowers the muzzle. Braking reverses the load.
+        e(' sub r0,r0,r1\n mov r0,r0,lsl #11')
+        self.arms.emit(e,b+32,b+36)
+        e(' mov r0,r2')
+        self.arms.emit(e,b+8,b+28)
+        e(f""" ldr r0,[r8]
  str r0,[r8,#{b+12}]
  ldr r0,[r8,#4]
  str r0,[r8,#{b+16}]
  ldr r0,[r8,#{b+24}]
- sub r0,r0,r0,asr #3
+ add r3,r0,#7
+ sub r0,r0,r3,asr #3
  str r0,[r8,#{b+24}]""")
 
     def moved(self,image):
@@ -96,17 +173,23 @@ class WalkMotion:
  mov r0,r0,asr #12
  mul r1,r0,r2
  str r1,[r8,#{b+12}]
- mov r1,r1,asr #1""")
+ mov r1,r1,asr #9
+ ldr r0, ={self.bob}
+ mul r2,r0,r1
+ mov r1,r2
+ str r1,[r8,#{b+40}]""")
         call('glTranslatex',0,'r1',0)
 
     def hands(self,image,call):
         b=self.b
         image.emit(f""" ldr r0,[r8,#20]
  ldr r2,[r8,#{b+8}]
- sub r0,r0,r2,lsl #4
+ sub r0,r0,r2,lsl #5
  ldr r1,[r8,#{b+12}]
  ldr r3,[r8,#{b+4}]
  sub r1,r1,r3,lsl #6
+ ldr r3,[r8,#{b+32}]
+ add r1,r1,r3
  ldr r2,[r8,#{b+24}]
  add r1,r1,r2
  add r2,r2,r2,asr #1""")
@@ -117,11 +200,18 @@ class WalkMotion:
 
 class DriveMotion:
     """Axle suspension, drive and lateral tyre response."""
-    size=72
+    size=84
 
-    def __init__(self,*,wheelbase=2.88,radius=.38,braking=10.5,coast=1.5,axle=None,shadow=None):
+    def __init__(self,*,wheelbase=2.88,radius=.38,braking=10.5,coast=1.5,axle=None,shadow=None,
+                 mass=1450,body=None):
         if not (.8<=wheelbase<=6 and .15<=radius<=1.2 and 1<=braking<=25 and .1<=coast<=8):
             raise ValueError('Invalid drive dimensions or deceleration')
+        if not 400<=mass<=4000:
+            raise ValueError("Vehicle mass must be in 400..4000 kg")
+        self.mass=mass
+        self.body=Spring(mass,245000,26500*math.sqrt(mass/1450)) if body is None else body
+        if not isinstance(self.body,Spring):
+            raise ValueError("Expected a Spring for body response")
         self.wheelbase,self.radius=wheelbase,radius
         self.braking,self.coast=braking,coast
         self.axle,self.shadow=axle,shadow
@@ -132,8 +222,8 @@ class DriveMotion:
     def engine(self,image,actor,speed):
         # Input r0 is the signed pedal request, r2 holds steering.
         e,b=image.emit,self.b
-        accel=max(1,round(actor.acceleration*ONE/10000))
-        self.traction=max(1,round(220*actor.grip))
+        accel=max(1,round(actor.acceleration*ONE/10000*1450/self.mass))
+        self.traction=max(1,round(114*actor.grip))
         e(f""" ldr r1,[r8,#12]
  ldr r3,[r8,#{b+32}]
  cmp r3,#524288
@@ -198,6 +288,7 @@ slopeForce:
  cmp r1,#0
  beq driveLimit
  ldr r3,[r8,#{b+48}]
+ add r3,r3,r3,asr #3
  add r3,r3,#32768
  sub r1,r1,r3,asr #16
 driveLimit:
@@ -231,13 +322,23 @@ driveLimit:
         call('glPushMatrix')
         image.emit(f' ldr r1,[r8,#{b+56}]')
         call('glTranslatex',0,'r1',0)
-        image.emit(f' ldr r0,[r8,#{b+48}]')
-        call('glRotatex','r0',ONE,0,0)
-        if self.shadow is not None:pack(self.shadow).draw(image,call)
+        image.emit(f' ldr r0,[r8,#{b+44}]')
+        call('glRotatex','r0',0,0,ONE)
+        if self.shadow is not None:
+            call('glPushMatrix')
+            image.emit(f' ldr r0,[r8,#{b+48}]')
+            call('glRotatex','r0',ONE,0,0)
+            pack(self.shadow).draw(image,call)
+            call('glPopMatrix')
         image.emit(f""" ldr r1,[r8,#{b+32}]
  subs r1,r1,#393216
  movlt r1,#0""")
         call('glTranslatex',0,'r1',0)
+        image.emit(f''' ldr r0,[r8,#{b+32}]
+ cmp r0,#524288
+ ldrle r0,[r8,#{b+48}]
+ ldrgt r0,[r8,#{b+36}]''')
+        call('glRotatex','r0',ONE,0,0)
         for z in (-self.wheelbase/2,self.wheelbase/2) if self.axle is not None else ():
             call('glPushMatrix')
             call('glTranslatex',0,round(self.radius*64)*ONE,round(z*64)*ONE)
@@ -256,12 +357,14 @@ driveLimit:
  cmp r0,#4096
  movlt r0,r0,lsl #2
  blt steeringGain
- sub r0,r0,#4096
- rsb r0,r0,#24576
- cmp r0,#16384
- movgt r0,#16384
- cmp r0,#6144
- movlt r0,#6144
+ @ Piecewise rack ratio approximates a constant lateral acceleration.
+ cmp r0,#8192
+ addlt r0,r0,r0,lsr #1
+ rsblt r0,r0,#22528
+ movge r0,r0,lsr #1
+ rsbge r0,r0,#14336
+ cmp r0,#4096
+ movlt r0,#4096
 steeringGain:
  mul r3,r2,r0
  mov r2,r3,asr #14""")
@@ -279,8 +382,9 @@ steeringGain:
  mov r0,r1,asr #6
  mov r3,r2,asr #5
  mul r12,r0,r3
- mov r0,r12,asr #1""")
-        follow(e,'r0',b+8,3)
+ mov r0,r12""")
+        # Delayed body roll follows signed lateral acceleration.
+        self.body.emit(e,b+8,b+72)
         e(f""" ldr r0,[r8,#{b+12}]
  str r1,[r8,#{b+12}]
  sub r0,r1,r0
@@ -288,8 +392,8 @@ steeringGain:
  movgt r0,#512
  cmn r0,#512
  ldrlt r0, =-512
- mov r0,r0,lsl #9""")
-        follow(e,'r0',b+16,3)
+ mov r0,r0,lsl #11""")
+        self.body.emit(e,b+16,b+76)
 
     def tyres(self,image):
         # Resolve velocity into body axes. The projected lateral component
@@ -299,7 +403,11 @@ steeringGain:
  ldr r2,[r12,#4]
  mov r3,#{round(8*self.wheelbase)}
  mul lr,r3,r2
+ @ Pack axle Z span and signed Q14 sine in the same scratch word.
  mov lr,lr,asr #14
+ mov r3,r0,lsl #16
+ mov r3,r3,lsr #16
+ add lr,r3,lr,lsl #16
  str lr,[r8,#{b+44}]
  @ Reproject the last displacement, retaining only this tick's engine input.
  ldr r3,[r8,#16]
@@ -333,7 +441,10 @@ noProjection:
  mul r12,r3,r0
  sub r3,lr,r12
  mov r3,r3,asr #14
- mov lr,r3,asr #3
+ cmp r3,#0
+ addgt lr,r3,#7
+ movle lr,r3
+ mov lr,lr,asr #3
  cmp lr,#{self.traction}
  movgt lr,#{self.traction}
  cmn lr,#{self.traction}
@@ -360,19 +471,21 @@ noProjection:
  str r0,[r8,#16]
  str r1,[r8,#20]""")
 
-    def wall(self,image,axis):
+    def wall(self,image,axis,listener=None):
         # Reflect only the blocked component. Energy loss is stronger on dirt.
         off=16+4*axis
         label='noBounce'+str(axis)
-        image.emit(f""" beq {label}
- ldr r2,[r8,#{off}]
+        image.emit(f' beq {label}')
+        if listener is not None:
+            listener(image,axis)
+        image.emit(f""" ldr r2,[r8,#{off}]
  rsb r2,r2,#0
  mov r2,r2,asr #2
  str r2,[r8,#{off}]
 {label}:""")
 
     def suspension(self,image,table):
-        # Two axle samples 2.88 m apart along the body axis. Store mean
+        # Two samples separated by the wheelbase. Store mean
         # ground and local pitch. Downward acceleration is limited to gravity.
         b=self.b
         e=image.emit
@@ -380,6 +493,7 @@ noProjection:
  mov r0,r0,asr #12
  add r0,r0,#1024
  ldr r1,[r8,#{b+44}]
+ mov r1,r1,asr #16
  add r2,r0,r1
  sub r3,r0,r1
  cmp r2,#0
@@ -426,10 +540,30 @@ noProjection:
  str r2,[r8,#{b+24}]
  sub r1,r1,r0
  str r1,[r8,#{b+32}]
- ldr r0,[r8,#{b+48}]""")
-        follow(e,'r0',b+36,3)
-        Grade.load(image,table,'r0')
-        e(f""" ldr r1,[r8,#{b+56}]
+ @ Once unloaded, float nose-first with gradual pitch decay.
+ cmp r1,#524288
+ ldrle r0,[r8,#{b+48}]
+ ldrgt r0,[r8,#{b+36}]
+ subgt r0,r0,#32768""")
+        self.body.emit(e,b+36,b+80)
+        # Project the centre slope across the wheel track. Reuse the axle
+        # scratch word for this angle until the next tyre step.
+        e(f""" ldr r0,[r8,#4]
+ mov r0,r0,asr #12
+ add r0,r0,#1024
+ ldr r3, ={table}
+ add r3,r3,r0,lsl #3
+ ldr r0,[r3]
+ ldr r3,[r3,#4]
+ mov r3,r3,asr #10
+ ldr r2,[r8,#{b+44}]
+ mov r2,r2,lsl #16
+ mov r2,r2,asr #16
+ mul r12,r2,r3
+ rsb r12,r12,#0
+ mov r12,r12,asr #4
+ str r12,[r8,#{b+44}]
+ ldr r1,[r8,#{b+56}]
  sub r1,r1,r0
  str r1,[r8,#{b+56}]""")
 
@@ -454,5 +588,7 @@ noProjection:
  ldr r1,[r8,#{b+36}]
  add r0,r0,r1""")
         call('glRotatex','r0',ONE,0,0)
-        image.emit(f' ldr r0,[r8,#{b+8}]')
+        image.emit(f''' ldr r0,[r8,#{b+8}]
+ ldr r1,[r8,#{b+44}]
+ add r0,r0,r1''')
         call('glRotatex','r0',0,0,ONE)

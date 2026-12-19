@@ -91,7 +91,8 @@ class Image:
    if address-self.base!=rva:raise ValueError('Misaligned resource')
    dirs[2]=(rva,len(chunk))
   if not self.data:self.add(bytes(4))
-  prva=align(self.data_rva+len(self.data),PAGE)
+  virtual=self.bank.virtual if getattr(self,'bank',None) else len(self.data)
+  prva=align(self.data_rva+virtual,PAGE)
   sections=[('.text',code,PAGE,0x60000020),('.data',self.data,self.data_rva,0xc0000040),('.pdata',pdata,prva,0x40000040)]
   dirs[3]=(prva,len(pdata))
   size=prva+PAGE
@@ -105,9 +106,13 @@ class Image:
   report=dict(base=self.base,end=self.base+size,limit=limit,import_count=len(self.calls),call_sites=sum(self.calls.values()))
   for j,(name,section,rva,flags) in enumerate(sections):
    raw=align(len(section),FILE)
+   extent=virtual if name=='.data' else len(section)
    report[name]=dict(rva=rva,size=len(section),raw=raw,offset=len(hdr))
-   struct.pack_into('<8s6I2HI',hdr,o+224+40*j,name.encode(),len(section),rva,raw,len(hdr),0,0,0,0,flags)
+   struct.pack_into('<8s6I2HI',hdr,o+224+40*j,name.encode(),extent,rva,raw,len(hdr),0,0,0,0,flags)
    hdr.extend(section.ljust(raw,b'\0'))
+  if virtual>len(self.data):
+   report['.data']['virtual']=virtual
+   struct.pack_into('<I',hdr,o+12,virtual-ds)
   return hdr,report
 
 def link(generate,ordinals,*,base=0x10000,limit,stress=0,resource=None):
@@ -121,8 +126,10 @@ def link(generate,ordinals,*,base=0x10000,limit,stress=0,resource=None):
  if stress<0 or stress%4:raise ValueError('unaligned test payload')
  rva=2*PAGE
  history=[]
+ asset_offset=16384
  while base+rva<limit:
   ctx=Image(base,rva,ordinals)
+  ctx.asset_offset=asset_offset
   metadata=generate(ctx)
   if stress:ctx.emit(f' .space {stress},0')
   dirs=ctx.bind()
@@ -134,6 +141,13 @@ def link(generate,ordinals,*,base=0x10000,limit,stress=0,resource=None):
   history.append((rva,len(code)))
   needed=align(PAGE+len(code),PAGE)
   if needed<=rva:
+   if getattr(ctx,'bank',None):
+    end=align(len(ctx.data),4)
+    if resource:end+=len(resource(rva+end))
+    required=align(align(end,FILE)+ctx.bank.prefix,FILE)
+    if required>asset_offset:
+     asset_offset=required
+     continue
    image,report=ctx.finish(code,dirs,limit,resource)
    report['passes']=history
    return image,report,source,metadata

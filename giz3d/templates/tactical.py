@@ -1,8 +1,10 @@
 """Cold Relay. Engage the six guards before they breach your armour."""
+from giz3d.hog import asset
 import struct
 import math
 from giz3d import Game, Character, FirstPersonCamera, BoxCollider, Object3D, Trigger
-from giz3d.game_arm import _lookup, ONE
+from giz3d.game_arm import _pack, ONE
+from giz3d import GuardAI, Magazine
 from giz3d.templates.workshop import Model, Mission, build, atlas, light, horizon, ground
 from giz3d.templates.score import compose
 from giz3d.grade import Grade
@@ -55,35 +57,57 @@ def rifle():
     return mesh
 
 
+legs={}
+weapons={}
+
 def infantry(low):
     m=Model()
     t=m.tube
-    uniform=(238,232,206)
-    kit=(181,181,160)
+    weapon=Model()
+    uniform=(201,213,185) if low else (230,223,203)
+    kit=(142,151,134)
     h=.18 if low else 0
     # Elbows forward, knees flexed, staggered stance and shoulder-mounted carbine.
     for s in (-1,1):
-        x=.19*s
+        x=.206*s
         knee=(x,.51-h*.52,.24 if s==1 else -.07)
-        ankle=(s*.24,.12,.17*s-.11)
-        t((s*.106,.91-h,0),knee,.128,.097,uniform,7,5,False)
-        t(knee,ankle,.11,.08,uniform,7,5,False)
-        t(ankle,(ankle[0],.075,ankle[2]+.18),.097,.083,(58,52,43),None,5)
+        ankle=(s*.258,.12,.17*s-.11)
+        leg=Model()
+        leg.tube((s*.106,.91-h,0),knee,.128,.097,uniform,7,5,False)
+        leg.tube(knee,ankle,.11,.08,uniform,7,5,False)
+        leg.tube(ankle,(ankle[0],.075,ankle[2]+.18),.097,.083,(58,52,43),None,5)
+        ky=knee[1]
+        leg.quad((x-.083,ky-.09,knee[2]+.096),(x+.083,ky-.09,knee[2]+.096),
+                 (x+.072,ky+.083,knee[2]+.113),(x-.072,ky+.083,knee[2]+.113),(66,67,55))
+        part=leg.mesh()
+        part.triangles*=(.97,1.034,.96)
+        part.triangles[:,:,1]-=(.91-h)*1.034
+        legs[low,s]=_pack(part)
         elbow=(s*.288,1.14-h,.19)
-        t((s*.204,1.404-h,.05),elbow,.103,.08,uniform,7,5,False)
-        t(elbow,(-.092,1.35-h,.45+.12*s),.085,.06,uniform,7,5,False)
+        weapon.tube((s*.204,1.404-h,.05),elbow,.103,.08,uniform,7,5,False)
+        weapon.tube(elbow,(-.092,1.35-h,.45+.12*s),.085,.06,uniform,7,5,False)
     t((0,.81-h,0),(0,1.45-h,.08),.188,.239,uniform,7,7)
-    t((0,.93-h,.02),(0,1.31-h,.08),.204,.219,kit,7,6,False)
-    t((0,1.438-h,.145),(0,1.702-h,.17),.106,.13,(175,130,96),None,6)
-    t((0,1.625-h,.147),(0,1.798-h,.151),.156,.117,kit,7,8)
+    t((0,.93-h,.02),(0,1.36-h,.08),.212,.253,kit,7,6,False)
+    for sign in (-1,1):
+        x=.144*sign
+        m.quad((x-.038,.93-h,.203),(x+.038,.93-h,.203),(x+.038,1.425-h,.295),
+               (x-.038,1.425-h,.295),(60,66,55))
+    t((0,1.438-h,.145),(0,1.702-h,.17),.114,.13,(135,106,82),None,6)
+    t((0,1.625-h,.147),(0,1.798-h,.151),.174,.116,kit,7,8)
+    t((0,1.62-h,.157),(0,1.673-h,.157),.18,.168,(80,84,66),None,7,False)
     m.box(0,1.589-h,.262,.211,.065,.047,(36,33,28))
-    m.box(-.101,1.41-h,.383,.092,.128,.64,(145,153,167),tile=6)
-    t((-.1,1.432-h,.64),(-.1,1.432-h,.96),.036,.028,(37,39,39),None,5)
+    weapon.box(-.101,1.41-h,.383,.092,.128,.64,(145,153,167),tile=6)
+    weapon.tube((-.1,1.432-h,.64),(-.1,1.432-h,.96),.036,.028,(37,39,39),None,5)
+    weapon.box(-.101,1.30-h,.393,.073,.154,.103,(40,44,40))
+    gun=weapon.mesh()
+    gun.triangles[:,:,1]-=1.41-h
+    gun.triangles*=(.97,1.034,.96)
+    weapons[low]=_pack(gun)
     for x in (-.08,.104):
         m.quad((x-.078,.965-h,.26),(x+.078,.965-h,.26),
                (x+.078,1.125-h,.26),(x-.078,1.125-h,.26),(115,99,69),7)
     mesh=m.mesh()
-    mesh.triangles*=(.86,1.075,.92)
+    mesh.triangles*=(.97,1.034,.96)
     return mesh
 
 
@@ -104,10 +128,17 @@ def depot(game):
         b(0,2.65,22*s,39,7.5,1,(130,148,174),tile=0)
         for i in range(-2,3):
             x=i*7
-            b(x,3,21.32*s,.4,6.6,.6,black)
-            b(x,4.7,21.32*s,5.6,2.1,.5,(228,198,147),tile=14)
-            b(18.34*s,3,x,.35,6.5,.5,black)
-            b(18.26*s,4.9,x, .5,1.8,5,(210,183,148),tile=14)
+            # Inset facades face into the yard. No hidden backs or side caps.
+            pane=(224,188,135) if (i+s)%3 else (101,124,145)
+            for axis,wall_z in ((0,21.13*s),(1,18.12*s)):
+                def panel(width,y0,y1,offset,color,tile=None):
+                    v=wall_z-offset*s
+                    corners=[(u,y,v) if not axis else (v,y,u)
+                             for u,y in ((x-width,y0),(x+width,y0),(x+width,y1),(x-width,y1))]
+                    m.quad(*corners,color,tile)
+                panel(.21,-.32,6.5,0,black)
+                panel(2.76,3.8,5.86,.13,pane,14)
+                panel(2.86,3.66,3.8,.14,steel,2)
             b(x,5,30*s,6,12+(i*7+s)%9,6,(28,43,61))
         for x in (2.65,10):
             for a,d in zip(grade.z,grade.z[1:]):
@@ -153,7 +184,7 @@ def depot(game):
         for x in (-15,15):
             wall(x,z,.6,.6,6,(87,90,90))
 
-    for x,z in [(-3,9),(5,7),(-6,-9),(2,-13),(-13,5),(13,-5)]:
+    for x,z in [(-3.85,9),(5,7),(-6,-9),(2,-13),(-13,5),(13,-5)]:
         wall(x,z,2.1,2,2.15,(198,192,185),3)
     wall(-2.28,12,1.78,1.6,1.74,(213,203,182),3)
     b(-2.38,2.42,12,1.52,1.45,1.44,(173,173,165),tile=3)
@@ -172,7 +203,8 @@ def depot(game):
 
 
 class Raid(Mission):
-    initial=bytes(100)
+    guard_bounds=True
+    initial=bytes(132)
     title='GUARDS' 
     goal=6
     win='  RELAY SECURED'
@@ -181,10 +213,14 @@ class Raid(Mission):
 
     def setup(self,image,call):
         super().setup(image,call)
+        self.stride=asset(image,'footwork.bin',b''.join(struct.pack('<i',round(ONE*9*math.sin(math.tau*j/32))) for j in range(32)))
+        self.chips=Burst(image,seed=5,count=10,frames=5,
+                         colors=[(213,190,143),(122,109,91),(188,158,109)],
+                         speed=1.65,up=(.75,2.1),width=.028,length=.017)
         self.spray=Burst(image,seed=59,count=18,frames=7,colors=[(141,19,16),(193,36,25),(112,12,8)],
                          speed=3.45,up=(-.45,2.8),width=.041,length=.031)
         # One shared rotation curve for all guards. A small lift keeps the torso above ground.
-        self.fall=image.add(b''.join(struct.pack('<ii',round(-90*ONE*t*t*(3-2*t)),
+        self.fall=asset(image,'fall.bin',b''.join(struct.pack('<ii',round(-90*ONE*t*t*(3-2*t)),
                                        round(64*ONE*.259*t)) for t in (j/60 for j in range(61))))
 
 
@@ -232,6 +268,48 @@ class Raid(Mission):
         call('glRotatex','r0',0,ONE,0)
         e(f'poseDone{i}:')
 
+    def guard_parts(self,image,call,i,trigger):
+        off=image.guards.base+32*i
+        low=trigger.marker.position[0]<0
+        e=image.emit
+        e(f""" mov r9,#0
+ ldrb r0,[r8,#{48+i}]
+ cmp r0,#0
+ bne idleLeg{i}
+ ldr r0,[r8,#{off}]
+ ldr r1,[r8,#{off+4}]
+ cmp r0,r1
+ beq idleLeg{i}
+ ldr r0,[r8,#{off+16}]
+ and r0,r0,#31
+ ldr r1, ={self.stride}
+ ldr r9,[r1,r0,lsl #2]
+idleLeg{i}:""")
+        call('glPushMatrix')
+        call('glTranslatex',0,round((.73 if low else .91)*1.034*64*ONE),0)
+        for side in (-1,1):
+            call('glPushMatrix')
+            call('glRotatex','r9',0,0,ONE*side)
+            legs[low,side].draw(image,call)
+            call('glPopMatrix')
+        call('glPopMatrix')
+        call('glTranslatex',0,round((1.23 if low else 1.41)*1.034*64*ONE),0)
+        e(f' ldr r0,[r8,#{212+4*i}]')
+        call('glRotatex','r0',ONE,0,0)
+        weapons[low].draw(image,call)
+        e(f""" ldrb r0,[r8,#{48+i}]
+ cmp r0,#0
+ bne endFlash{i}
+ ldr r0,[r8,#{off+20}]
+ cmp r0,#0
+ beq endFlash{i}""")
+        flash=bytearray()
+        light.vertical(flash,-6,2,60,29,25,(255,195,102))
+        atlas.end(call)
+        light.draw(image,call,flash)
+        atlas.begin(call)
+        e(f'endFlash{i}:')
+
     def look(self,image,call):
         # Gently look into the yard from a raised walkway.
         image.emit(f''' ldr r0,[r8,#4]
@@ -245,70 +323,89 @@ class Raid(Mission):
     def tick(self,image,grid,triggers):
         e=image.emit
         self.clock(image)
+        # One shared shadow draw. Each lane stays on a constant ground profile.
+        self.prints=bytearray()
+        self.slots=[]
+        for i,t in enumerate(triggers):
+            off=image.guards.base+32*i
+            z=t.marker.position[2]
+            light.emit_quad(self.prints,[(u,round(grade.height(z+v/64)*64)+3,v)
+                             for v in (-34,34) for u in (-43,43)],(182,178,171),0)
+            self.slots.append((off,off+28,43,34))
+        e(' ldr r0,[r8,#132]\n cmp r0,#0\n subgt r0,r0,#1\n strgt r0,[r8,#132]')
+        # Raise to the shoulder while tracking. Hold for the muzzle flash.
+        e(f""" add r12,r8,#{image.guards.base}
+ add lr,r8,#212
+rifles:
+ ldr r0,[r12,#24]
+ ldr r1,[r12,#20]
+ orrs r0,r0,r1
+ moveq r0,#1376256
+ movne r0,#0
+ ldr r1,[lr]
+ sub r0,r0,r1
+ add r1,r1,r0,asr #3
+ str r1,[lr],#4
+ add r12,r12,#32
+ sub r0,lr,r8
+ cmp r0,#236
+ blt rifles""")
         image.emit(' ldr r2,[r8,#144]\n cmp r2,#0\n subgt r2,r2,#1\n str r2,[r8,#144]')
-        image.emit(" ldr r1,[r8,#32]\n cmp r1,#0\n strne r1,[r8,#148]")
-        # One sentry checks its line of sight every 0.64 s, in rotation.
         e(""" ldr r2,[r8,#40]
  cmp r2,#6
- bne raidActive
+ bne raidDone
  ldr r2,[r8,#208]
  add r2,r2,#1
  str r2,[r8,#208]
  cmp r2,#75
  movge r2,#1
  strge r2,[r8,#124]
- b raidDone
-raidActive:
- tst r0,#63
- bne raidDone
- ldr r2,[r8,#132]
- add r3,r2,#1
- cmp r3,#6
- moveq r3,#0
- str r3,[r8,#132]
- add r3,r2,#48
- ldrb r3,[r8,r3]
- cmp r3,#0
- bne raidDone""")
-        table=image.add(b''.join(struct.pack('<ii',x*ONE,z*ONE) for x,_,z in
-                                  (t.marker.position for t in triggers)))
-        e(f""" ldr r3, ={table}
- add r2,r3,r2,lsl #3
- ldr r0,[r8]
- ldr r1,[r8,#4]
- ldr r12,[r2]
- ldr lr,[r2,#4]
- sub r12,r12,r0
- sub lr,lr,r1
- mov r2,r12,asr #16
- mov r3,lr,asr #16
- mul r12,r2,r2
- mla lr,r3,r3,r12
- cmp lr,#400
- bgt raidDone
- ldr r2,[r8,#132]
- cmp r2,#0
- moveq r2,#6
- sub r2,r2,#1
- ldr r3, ={table}
- add r2,r3,r2,lsl #3
- ldr r12,[r2]
- ldr lr,[r2,#4]
- sub r12,r12,r0
- sub lr,lr,r1
- mov r2,#128
+raidDone:""")
+
+    def on_shot(self,image):
+        # Look pitch is 8 degrees per metre of elevation. Convert the small
+        # angle to a fall per eighth-metre horizontal step (1/57.3).
+        grade.load(image,self.grade_table,'r0')
+        image.emit(""" mov r1,#1
+ str r1,[r8,#148]
+ mov r1,r0,asr #6
+ add r1,r1,r1,asr #3
+ str r1,[r8,#240]
+ add r0,r0,#6815744
+ str r0,[r8,#236]""")
+
+    def ray_step(self,image):
+        # Clip against the same 1/16 m terrain samples used by the camera.
+        return f""" ldr r2,[r8,#236]
+ ldr r3,[r8,#240]
+ sub r2,r2,r3
+ str r2,[r8,#236]
+ mov r3,r1,asr #12
+ add r3,r3,#1024
+ ldr lr, ={self.grade_table}
+ ldr r3,[lr,r3,lsl #3]
+ cmp r2,r3
+ ble shotWall"""
+
+    def on_wall_shot(self,image):
+        # Pull the first blocked sample back towards the shooter by 25 cm.
+        image.emit(""" sub r0,r0,r9
+ sub r1,r1,r10
+ mov r2,r0,lsl #6
  str r2,[r8,#136]
-raidTrace:
- add r0,r0,r12,asr #7
- add r1,r1,lr,asr #7
-{_lookup(grid,'r0','r1')}
- tst r3,#64
- bne raidDone
- ldr r2,[r8,#136]
- subs r2,r2,#1
- str r2,[r8,#136]
- bne raidTrace
- mov r0,#18
+ mov r2,r1,lsl #6
+ str r2,[r8,#152]
+ ldr r1,[r8,#236]
+ add r1,r1,#196608
+ str r1,[r8,#156]
+ mov r0,#25
+ str r0,[r8,#132]""")
+
+    def on_guard_miss(self,image):
+        image.sound.cue(image,'alarm')
+
+    def on_guard_fire(self,image):
+        image.emit(""" mov r0,#18
  str r0,[r8,#128]
  ldr r0,[r8,#120]
  add r0,r0,#1
@@ -317,15 +414,25 @@ raidTrace:
  movge r0,#2
  strge r0,[r8,#124]""")
         image.sound.cue(image,'alarm')
-        e('raidDone:')
+
 
     def world(self,image,call):
-        ground(image,call,grade)
-        image.emit(" ldr r0,[r8,#148]\n cmp r0,#0\n beq noShot\n mov r0,#0\n str r0,[r8,#148]\n mov r0,#8\n str r0,[r8,#116]")
+        ground(image,call,grade,stations=(-16,-8,-3,3,8,16),
+               tint=lambda x,z: (119,137,156) if abs(x)<8 else (77,92,115))
+        image.emit(" ldr r0,[r8,#148]\n cmp r0,#0\n beq noShot\n mov r0,#0\n str r0,[r8,#148]\n mov r0,#4\n str r0,[r8,#116]")
         image.sound.cue(image,"shot")
         image.emit("noShot:")
         e=image.emit
         light.draw(image,call,self.lights)
+        light.draw(image,call,self.prints,shadow=True,follow=self.slots)
+        e(' ldr r0,[r8,#132]\n cmp r0,#0\n beq noChips')
+        call('glPushMatrix')
+        e(' ldr r0,[r8,#136]\n ldr r1,[r8,#156]\n ldr r2,[r8,#152]')
+        call('glTranslatex','r0','r1','r2')
+        e(' ldr r0,[r8,#132]\n rsb r0,r0,#25')
+        self.chips.draw(image,call)
+        call('glPopMatrix')
+        e('noChips:')
         call('glLoadIdentity')
         beam=bytearray()
         light.emit_quad(beam,[(x,-100,z) for z in (-12,-737) for x in (-235,235)],(86,99,104),2)
@@ -339,6 +446,21 @@ raidTrace:
  str r0,[r8,#144]""")
         image.sound.cue(image,'hit')
         e('noKill:')
+
+    def view(self,image,call):
+        # A squared parabola eases the rifle down and back up while reloading.
+        mag=image.magazine
+        image.emit(f""" ldr r0,[r8,#{mag.base}]
+ cmp r0,#0
+ bne rifleReady
+ ldr r0,[r8,#{mag.base+4}]
+ rsb r1,r0,#{mag.control.reload}
+ mul r2,r0,r1
+ mul r1,r2,r2
+ mov r0,r1,lsr #5
+ rsb r0,r0,#0""")
+        call('glRotatex','r0',ONE,0,0)
+        image.emit('rifleReady:')
 
     def after_view(self,image,call):
         # The transformed muzzle is at (85,-77,-656) in the scaled weapon mesh.
@@ -355,30 +477,31 @@ raidTrace:
 
     def overlay(self,image,p):
         e=image.emit
-        p.box(8,212,72,18,(9,16,24,199))
+        mag=image.magazine
+        p.rectangles([(278,212,34,18,(9,16,24,199)),(8,212,72,18,(9,16,24,199))])
         p.color(white)
+        p.variants(('--',)+tuple(f'{i:02}' for i in range(1,mag.control.capacity+1)),
+                   self.state+mag.base,214,288)
         p.variants(tuple(' + %3d%%'%round(100*(12-i)/12) for i in range(13)),self.state+120,214,16)
         e(' ldr r0,[r8,#144]\n cmp r0,#0\n beq noConfirm')
-        p.color(amber)
-        p.text('CLEAR',36)
+        p.rectangles([(160+dx,120+dy,2,2,amber) for dx in (-9,7) for dy in (-9,7)])
         e('noConfirm:')
-        p.box(152,119,5,2,white)
-        p.box(163,119,5,2,white)
-        p.box(159,112,2,5,white)
-        p.box(159,123,2,5,white)
+        p.rectangles([(152,119,5,2,white),(163,119,5,2,white),
+                      (159,112,2,5,white),(159,123,2,5,white)])
         e(' ldr r0,[r8,#128]\n cmp r0,#0\n beq noDamage')
-        p.box(0,0,320,4,(245,51,26))
-        p.color((255,118,87))
-        p.text('INCOMING',35)
+        p.rectangles([(0,y,320,3,(153,37,22,148-46*i))
+                      for i in range(3) for y in (i*3,237-i*3)])
         e('noDamage:')
 
 
-game=Game(motion=WalkMotion(),grid_size=256,atlas=atlas,grade=grade,background=(31,52,79),sound=compose(),extension=Raid())
+lanes=GuardAI(((-2.2,.95),(-5.1,-9.6),(6.6,10.8),(-15.8,-9.6),(14.6,9.7),(2.6,-4.1)),
+              slopes=(0,.5,.5,-.5,-.375,.25), pressure=(0,70,45,75,25,55),cooldown=51)
+game=Game(guards=lanes,magazine=Magazine(),product='GZGA200070',hog='RELAY.HOG',motion=WalkMotion(),grid_size=256,atlas=atlas,grade=grade,background=(31,52,79),sound=compose(),extension=Raid())
 game.extension.lights=depot(game)
-player=Character(position=(0,0,16),speed=5.8,turn_rate=81)
-game.add(player,FirstPersonCamera(player,height=1.54,view_model=rifle(),zoom=1.19))
-for x,z in [(0,10),(-7,6),(8,3),(-12,-7),(12,-9),(0,-18)]:
-    game.add(Trigger(Object3D(infantry(x<0),(x,grade.height(z),z)),.52,'shoot',face_player=True))
+player=Character(position=(0,0,16),speed=4.8,turn_rate=85)
+game.add(player,FirstPersonCamera(player,height=1.62,view_model=rifle(),zoom=1.15))
+for x,z in [(0,10),(-7,5.5),(8,3),(-12,-7),(12,-8),(0,-18)]:
+    game.add(Trigger(Object3D(infantry(x<0),(x,grade.height(z),z)),.43,'shoot',face_player=True))
 
 if __name__=='__main__':
     build(game,'ColdRelay',__file__)

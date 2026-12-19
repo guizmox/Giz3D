@@ -1,5 +1,5 @@
 """Portable offline tools. Run python -m giz3d --help."""
-import argparse,sys,json
+import argparse,csv,sys,json
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -10,9 +10,42 @@ from .illumination import falloff
 from .tier_engine import table
 from .lod import simplify
 
+def showcase_budget(path):
+ """Check a native replay CSV. Only swap zero may upload textures."""
+ fields=('frame','draws','triangles','upload_B','arm_steps')
+ with path.open(encoding='utf-8-sig',newline='') as f:
+  reader=csv.DictReader(f)
+  names=reader.fieldnames or []
+  if len(set(names))!=len(names) or not set(fields).issubset(names):
+   raise ValueError(f'{path} requires columns '+', '.join(fields))
+  frames=[]
+  for i,row in enumerate(reader):
+   try:
+    frame,draws,tris,upload,steps=(int(row[key]) for key in fields)
+   except (TypeError,ValueError):
+    raise ValueError(f'{path} invalid measurement at line {reader.line_num}') from None
+   if None in row or frame!=i or min(draws,tris,upload,steps)<0:
+    raise ValueError(f'{path} invalid frame sequence or count at line {reader.line_num}')
+   frames.append((draws,tris,upload,steps))
+ if len(frames)<2:
+  raise ValueError(f'{path} requires startup and at least one gameplay frame')
+ limits=dict(draws=59,triangles=3800,boot_B=P['budget']['upload_bytes'],stream_B=0)
+ costs=dict(draws=max(r[0] for r in frames),triangles=max(r[1] for r in frames),
+            boot_B=frames[0][2],stream_B=max(r[2] for r in frames[1:]))
+ over=[key for key,v in costs.items() if v>limits[key]]
+ steps=np.array([r[3] for r in frames[1:]])
+ print(path,len(frames),'frames',*(f'{key} {v}/{limits[key]}' for key,v in costs.items()),
+       'over budget '+','.join(over) if over else 'OK')
+ print(f'  Simulated ARM steps after boot, mean {steps.mean():.0f}, '
+       f'p95 {np.percentile(steps,95):.0f}, peak {steps.max()} (no device timing)')
+ return bool(over)
+
 def report(files):
  fail=False
  for f in files:
+  if Path(f).suffix.lower()=='.csv':
+   fail|=showcase_budget(Path(f))
+   continue
   lines=Path(f).read_text().splitlines()
   frames=[list(map(int,l.split()[1:4])) for l in lines if l.startswith('VIEW ')]
   tex=[int(l.split()[2]) for l in lines if l.startswith('Texture bytes ')]
@@ -87,6 +120,7 @@ def main():
  init=sub.add_parser('init',help='Create a standalone Gizmondo project')
  init.add_argument('out')
  init.add_argument('--template', choices=('basic','racing','fps','tactical','derby'), default='basic')
+ init.add_argument('--product',help='Product directory, e.g. GZGA200070')
  init.add_argument('--shared',action='store_true',help='Use the installed engine instead of copying it')
  sub.add_parser('params',help='List settings and bounds')
  sub.add_parser('check',help='Validate a profile').add_argument('file',nargs='?')
@@ -95,11 +129,11 @@ def main():
  obj.add_argument('file');obj.add_argument('out')
  surf=sub.add_parser('surface',help='Enhance a tileable texture at its original size')
  surf.add_argument('file');surf.add_argument('out')
- sub.add_parser('budget',help='Check render logs').add_argument('logs',nargs='+')
+ sub.add_parser('budget',help='Check VIEW logs or showcase metrics CSVs (3800 triangles, 59 draws)').add_argument('logs',nargs='+')
  a=parser.parse_args()
  if a.cmd=='init':
   from .project import create
-  create(a.out,shared=a.shared,template=a.template)
+  create(a.out,shared=a.shared,template=a.template,product=a.product)
   print('Created project in',a.out)
  elif a.cmd=='params':
   for k,(typ,lo,hi,n,hint) in FIELDS.items():

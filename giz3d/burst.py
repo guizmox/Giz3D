@@ -1,4 +1,5 @@
 """Small ballistic one-shot effects. Bake triangle positions once on the host."""
+from giz3d.hog import asset
 import math
 import struct
 import numpy as np
@@ -26,10 +27,10 @@ class Burst:
                 for a,b,c in ((-w,-w,w),(w,-w,-w),(dx,w+dy,vz*length)):
                     records.extend(struct.pack('<4h4B',round((x+a)*64),round((y+b)*64),
                                                round((z+c)*64),0,*rgb,255))
-        self.base=image.add(records)
+        self.base=asset(image,'burst.vtx',records)
         self.count=count*3
         self.frames=frames
-        self.indices=image.add(np.arange(self.count,dtype='<u2').tobytes())
+        self.indices=asset(image,'burst.idx',np.arange(self.count,dtype='<u2').tobytes())
 
     def draw(self,image,call):
         """r0 holds elapsed 10 ms ticks. Call with texturing disabled."""

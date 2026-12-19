@@ -199,6 +199,10 @@ class Game:
     atlas: object = None
     motion: object = None
     contacts: object = None
+    hog: str | None = None
+    product: str | None = None
+    guards: object = None
+    magazine: object = None
 
     def add(self, *objects):
         self.scene.add(*objects)

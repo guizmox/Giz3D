@@ -1,4 +1,5 @@
 """One CE waveOut stream. Mix four samples per ADD with guaranteed byte headroom."""
+from giz3d.hog import asset
 from .audio import pcm_format
 from .ce_image import words
 
@@ -24,7 +25,7 @@ class Soundtrack:
         self.data = {}
         for name,raw in self.tracks.items():
             samples = bytes(x//2 for x in raw)+bytes([64])*(-len(raw)%BLOCK)
-            a = add(samples)
+            a = asset(image,name+'.u8',samples)
             self.data[name] = (a,a+len(samples))
         image.store(self.base+4,self.slots,self.data['loop'][0])
         c('waveOutOpen',self.base,-1,add(pcm_format(RATE,8)),0,0,0)
@@ -61,14 +62,34 @@ class Soundtrack:
  str r1,[r0,#16]""")
 
     def idle_voice(self,image,names):
-        """Select a fallback loop by r0 index when the effect voice goes idle."""
+        """Select a fallback loop by r0 index, leaving one-shot cues intact.
+
+        Loops with quiet block edges can change at the next mixed block.
+        Other loops finish before switching, as with arbitrary imported PCM.
+        """
         self.has_idle=True
+        names=tuple(names)
         table=image.add(words(*(v for name in names for v in self.data[name])))
         image.emit(f""" ldr r1, ={table}
  add r1,r1,r0,lsl #3
  ldmia r1,{{r2,r3}}
- ldr r1, ={self.base+20}
- stmia r1,{{r2,r3}}""")
+ ldr r1, ={self.base+20}""")
+        def quiet(raw):
+            return len(raw)%BLOCK==0 and all(abs(v-128)<=2 for edge in (0,BLOCK-1)
+                                             for v in raw[edge::BLOCK])
+        if all(quiet(self.tracks[name]) for name in names):
+            # An effect has its own end pointer. Only drop the old motor cursor
+            # when switching loops and that loop is the active voice.
+            label=f'idleSelected{len(image.lines)}'
+            image.emit(f""" ldr r12,[r1,#4]
+ cmp r12,r3
+ beq {label}
+ ldr lr,[r1,#-4]
+ cmp lr,r12
+ moveq lr,#0
+ streq lr,[r1,#-8]
+{label}:""")
+        image.emit(' stmia r1,{r2,r3}')
 
     def pump(self,image):
         e,c=image.emit,image.call

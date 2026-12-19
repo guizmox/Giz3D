@@ -47,11 +47,13 @@ class Grid:
 
     def local(self,x,z,yaw,radius):
         """Valid cells in a square, with centre coordinates relative to a rotated frame."""
-        if radius<0:
-            raise ValueError('negative radius')
-        i,j=map(round,self.project(x,z))
-        r,c=np.mgrid[max(0,j-radius):min(self.height,j+radius+1),
-                     max(0,i-radius):min(self.width,i+radius+1)]
+        if not isinstance(radius,(int,np.integer)) or radius<0:
+            raise ValueError('expected a nonnegative cell radius')
+        j,i=self.cell(x,z)
+        # A query completely outside the grid has an empty intersection.
+        rows=np.arange(max(0,j-radius),min(self.height,j+radius+1))
+        cols=np.arange(max(0,i-radius),min(self.width,i+radius+1))
+        r,c=np.meshgrid(rows,cols,indexing='ij')
         dx=c*self.step+self.step/2+self.origin[0]-x
         dz=r*self.step+self.step/2+self.origin[1]-z
         a=np.radians(yaw)
@@ -175,19 +177,27 @@ def assign_contacts(surface,solid,seed,claims,positions,wx,wz,radius,attempts=12
 
     Solid is already sampled at the coarse grid centres. Never overwrite the
     last reachable contact of a target. Zero denotes an unclaimed sample.
+    Return surface labels separately because a blocked coarse centre can
+    still contain free subcells for a subsequent fine-grid query.
     """
     if any(v.shape!=surface.shape for v in (solid,claims,wx,wz)):
         raise ValueError('incompatible contact grids')
+    if len(seed)!=2 or not all(isinstance(v,(int,np.integer)) and 0<=v<n
+                               for v,n in zip(seed,surface.shape)):
+        raise ValueError('seed is outside the grid')
+    seed=tuple(seed)
     lab=label(surface>0)[0]
-    if lab[seed]==0: raise ValueError('seed is outside the surface')
-    main=(lab==lab[seed]) & ~solid
+    walk=label((surface>0)&~np.asarray(solid,bool))[0]
+    if walk[seed]==0: raise ValueError('seed is outside the walkable surface')
+    main=walk==walk[seed]
+    wx,wz=np.asarray(wx,float),np.asarray(wz,float)
     taken=np.array(claims)
     for i,(x,z) in enumerate(positions,1):
         if np.any((taken==i)&main): continue
         d2=(wx-x)**2+(wz-z)**2
         valid=main&(d2<=radius**2)
-        for j in np.argsort(np.where(valid,d2,1<<40).ravel())[:attempts]:
-            if not valid.flat[j]:break
+        candidates=np.flatnonzero(valid)
+        for j in candidates[np.argsort(d2.ravel()[candidates])[:attempts]]:
             k=taken.flat[j]
             if k and np.sum((taken==k)&main)<2:continue
             taken.flat[j]=i

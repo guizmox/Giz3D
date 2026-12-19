@@ -93,12 +93,16 @@ game.build("UVTest")
 
 All meshes in an atlas game must provide UVs. The default untextured path keeps 12-byte vertices. Textured vertices use 20 bytes. Atlas coordinates use the supplied row order with v=0 at the first row. Keep UVs inside tile edges to avoid linear filtering across materials. The low-level Page.upload option mipmaps=True builds a full chain for repeating surfaces. Avoid applying it directly to adjacent unrelated atlas tiles.
 
-Use grid_size=256 for a 64 by 64 metre play area at the same quarter-metre resolution as the 512-cell default. The smaller grid uses 64 KiB. Trigger(..., face_player=True) rotates a marker with its local +Z axis toward the player using a shared 16 KiB bearing table in two-metre bins. This overrides marker yaw and keeps the original fixed XZ trigger location.
+Use grid_size=256 for a 64 by 64 metre play area at the same quarter-metre resolution as the 512-cell default. The smaller grid uses 64 KiB. Trigger(..., face_player=True) rotates a marker with its local +Z axis toward the player using a shared 4 KiB bearing table with bins scaled to distance. This overrides marker yaw. The XZ location remains fixed unless a controller moves it.
 
 ## Optional effects in 0.2.38
 
-FirstPersonCamera accepts zoom from 1.0 to 1.5. Both frustum axes scale together. The original culling range stays conservative. Cold Relay uses 1.19.
+FirstPersonCamera accepts zoom from 1.0 to 1.5. Both frustum axes scale together. The original culling range stays conservative. Cold Relay uses 1.15.
 
 The native generator calls extension.marker_pose(image, call, index, trigger) for facing markers when available. It supplies the local translation and bearing in r0. The hook owns rotation and the post-hit pose. Without it, hit markers disappear as before. The after_view hook runs with the weapon transform active. The vehicle impulse hook receives Q16 displacement in r0 and r1 after tyre grip, before wall resolution.
 
 Burst in giz3d/burst.py bakes up to 64 particles for at most 32 frames. Each particle takes 36 bytes per frame and six bytes of shared index storage. Pass elapsed 10 ms ticks in r0, with textures off and the model matrix at the impact point. The draw uses r9 as scratch and skips expired effects. The fixed 50 ms samples follow simulation time.
+
+## Adding behaviour
+
+Start with [motion](motion.md) for movement and weight. Add [ArenaDrivers](drivers.md) to a driving game with an open arena. Use [staged geometry](deform.md) for impact damage. In a first-person game, attach [GuardAI](guards.md) to moving targets and a [Magazine](magazine.md) for sustained fire. Each controller emits native code only when selected. The [showcases](showcases.md) include recorded inputs and measurements.

@@ -26,6 +26,10 @@ def detail(tile,settings):
 from .game import (Game, Scene, Mesh, Object3D, Track, Vehicle, Character,
                    ChaseCamera, FirstPersonCamera, BoxCollider, Trigger)
 
-from .motion import DriveMotion, WalkMotion
+from .motion import DriveMotion, WalkMotion, Spring
 from .grade import Grade
 from .contacts import PathContacts
+from .guards import GuardAI
+from .drivers import ArenaDrivers
+
+from .magazine import Magazine

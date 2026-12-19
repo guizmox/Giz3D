@@ -27,6 +27,9 @@ def arm_probes(add,field,spec,grid,label='Terrain'):
     if not label.isidentifier() or not label.isascii():raise ValueError('invalid label')
     if grid.shape!=(field.depth,field.width):raise ValueError('grid dimensions')
     if len(spec.curves)>128 or not len(spec.probes):raise ValueError('probe count')
+    # ProbeSet.minimum clamps non-positive deltas to column zero. Even
+    # level ground may need lift when the lens has a low vertical offset.
+    baseline=int(spec.curves[spec.probes[:,2],0].max())
     mask=add(spec.mask(grid,field.spacing).tobytes())
     curves=add(spec.curves.tobytes())
     data=[(0,0,-1),*spec.probes.tolist()]
@@ -61,7 +64,7 @@ def arm_probes(add,field,spec,grid,label='Terrain'):
  mov r5,r2
  mov r6,r1
  ldr r7, ={points}
- mov r3,#0
+ mov r3,#{baseline}
  str r3,[sp,#20]
  b {label}Sample
 {label}Next:
@@ -75,18 +78,22 @@ def arm_probes(add,field,spec,grid,label='Terrain'):
  mla r2,r3,r9,lr
  sub r2,r5,r2,asr #16
 {label}Sample:
- ldr r12, ={(field.width-1)*n-1}
- cmp r0,r12
- movgt r0,r12
+ @ At the far edge keep the last vertex and use the preceding cell
+ @ with local coordinate n. Match sample_grid on the upper triangle.
  cmp r0,#0
  movlt r0,#0
- ldr r12, ={(field.depth-1)*n-1}
- cmp r2,r12
- movgt r2,r12
+ ldr r12, ={(field.width-1)*n}
+ cmp r0,r12
+ movge r0,r12
+ movge r1,#{field.width-2}
+ movlt r1,r0,lsr #{sh}
  cmp r2,#0
  movlt r2,#0
- mov r1,r0,lsr #{sh}
- mov r3,r2,lsr #{sh}
+ ldr r12, ={(field.depth-1)*n}
+ cmp r2,r12
+ movge r2,r12
+ movge r3,#{field.depth-2}
+ movlt r3,r2,lsr #{sh}
  sub r0,r0,r1,lsl #{sh}
  sub r2,r2,r3,lsl #{sh}
  add r1,r6,r1,lsl #{xs}

@@ -2,24 +2,17 @@
 
 Giz3D builds native 3D applications for the **Gizmondo**. Describe a scene in Python on a Linux workstation, bake the geometry and textures, then generate a Windows CE ARMv4T executable and matching SD and PocketHLE images. The handheld runs the compiled ARM code and uses fixed-point OpenGL ES.
 
-![A red and white lighthouse on a rocky island, rendered by the Giz3D scene preview](docs/lighthouse.png)
+| [Iron Oval](giz3d/templates/derby.py) | [Cold Relay](giz3d/templates/tactical.py) |
+| --- | --- |
+| ![A numbered sedan taking a front corner impact in Iron Oval](docs/derby.png) | ![A guard returning fire between freight containers in Cold Relay](docs/tactical.png) |
+| Intercept three pursuing drivers. Score six hard hits in a minute. | Use cover to get past six guards in a floodlit yard. |
+| [Predictive steering and impacts](docs/drivers.md) · [Body deformation](docs/deform.md) | [Guard behaviour](docs/guards.md) · [Fire and reload](docs/magazine.md) |
 
-*The lighthouse example at 320 × 240, rendered through the desktop ARM test harness and Mesa. Its 1,577 triangles use one indexed draw.*
+These are 320 × 240 frames from the compiled games in the desktop ARM preview with Mesa. [Build both demos and replay the recorded inputs](docs/showcases.md) to inspect triangle counts, draw calls and simulated ARM work. The [movement controllers](docs/motion.md) and [HOG loader](docs/hog.md) are optional engine components.
 
 ## Startup requirement
 
 **Every game using Giz3D must display the Giz3D title card immediately after the Gizmondo Games logo.** The Giz3D card is a project requirement. Artwork approval is pending. No placeholder artwork is bundled or injected by the engine. See the [build review and boot sequence](docs/gcr.md).
-
-## Advanced examples
-
-[Movement and contacts](docs/motion.md) covers the optional WalkMotion, DriveMotion and PathContacts APIs. All three generate fixed-step ARM code.
-
-| Cold Relay | Iron Oval |
-| --- | --- |
-| ![Cold Relay at night](docs/tactical.png) | ![Iron Oval in the stadium](docs/derby.png) |
-| Engage six guards in a floodlit depot. | Score six high-speed impacts in a one-minute event. |
-
-[Build and instrument both demos](docs/showcases.md). The build packs procedural meshes, textures, original recorded scores and generated effects into each executable.
 
 ## Build your first scene
 
@@ -68,6 +61,8 @@ Edit `main.py` and rebuild. The [game API guide](docs/high-level.md) covers cust
 
 ## Try the examples
 
+![Lighthouse, 1,577 triangles in one indexed draw](docs/lighthouse.png)
+
 ```sh
 python examples/lighthouse.py out/tower
 python examples/check_lighthouse.py out/tower
@@ -97,6 +92,6 @@ Version 0.2.35 lets the camera and chassis share one set of support samples. The
 bash tests/check.sh
 ```
 
-The check runs the unit suite, replays both games with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
+The check runs the unit suite, replays Ridge Run and Signal Yard with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.39 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.42 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

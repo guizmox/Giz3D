@@ -1,6 +1,8 @@
 """Sampled kinematic bodies and native player contacts in the XZ plane."""
+from giz3d.hog import asset
 from dataclasses import dataclass
 import struct
+import math
 from .grade import Grade
 from .scene import ONE
 
@@ -11,9 +13,34 @@ class PathContacts:
     paths: tuple
     distance: float = 3.35
     recovery: int = 55
+    masses: tuple = ()
+    body_motion: bool = False
 
     def bind(self,image,base):
         return _Contacts(self,image,base)
+
+
+def bake_load(path,mass):
+    """Resolve acceleration in the body frame and settle across the loop seam."""
+    n=len(path)
+    angles=bytearray()
+    position=[0.,0.]
+    speed=[0.,0.]
+    for j in range(n*2):
+        i=j%n
+        x,z,yaw,_=path[i]
+        a,c=path[i-1],path[(i+1)%n]
+        dx=(a[0]-2*x+c[0])*2500
+        dz=(a[1]-2*z+c[1])*2500
+        sn,cs=math.sin(math.radians(yaw)),math.cos(math.radians(yaw))
+        for axis,load in enumerate((dx*cs-dz*sn,-dx*sn-dz*cs)):
+            target=min(2.4,max(-2.4,load*.19))
+            speed[axis]+=((target-position[axis])*245000/mass
+                          -speed[axis]*18*math.sqrt(1450/mass))*.02
+            position[axis]+=speed[axis]*.02
+        if j>=n:
+            angles+=struct.pack('<hh',*(round(v*4096) for v in position))
+    return angles
 
 
 class _Contacts:
@@ -23,12 +50,17 @@ class _Contacts:
         if not (1<=len(config.paths)<=8 and .5<=config.distance<=4 and
                 type(config.recovery) is int and 1<=config.recovery<=64):
             raise ValueError('Expected 1..8 paths, 0.5..4 m separation and 1..64 recovery ticks')
+        masses=config.masses or (image.motion.mass,)*len(config.paths)
+        if len(masses)!=len(config.paths) or not all(400<=m<=4000 for m in masses):
+            raise ValueError("Provide one mass per path in 400..4000 kg")
+        self.shares=[round(256*m/(image.motion.mass+m)) for m in masses]
         self.paths=[]
+        self.angles=[]
         self.distance=config.distance
         self.recovery=config.recovery
         self.clock,self.timer,self.index,self.twist,self.point,self.kick,self.shift,self.strength=(
             base+i for i in (0,4,8,12,16,28,36,44))
-        for path in config.paths:
+        for path,mass in zip(config.paths,masses):
             n=len(path)
             if not 2<=n<=4096 or n&(n-1):
                 raise ValueError("Path sample count must be a power of two in 2..4096")
@@ -39,7 +71,9 @@ class _Contacts:
                 if max(abs(x),abs(z))>=64 or abs(height)>=32 or abs(yaw)>360:
                     raise ValueError("Sample outside the native world")
                 data+=struct.pack('<4i',*(round(v*ONE) for v in (x,z,yaw,height*64)))
-            self.paths.append((image.add(data+data[:16]),32-(n.bit_length()-1)))
+            if config.body_motion:
+                self.angles.append(asset(image,'suspension.bin',bake_load(path,mass)))
+            self.paths.append((asset(image,'path.bin',data+data[:16]),32-(n.bit_length()-1)))
 
     def position(self,e,k,shift):
         address,bits=self.paths[k]
@@ -90,6 +124,7 @@ class _Contacts:
  ble miss{k}
  mov r2,#{k}
  str r2,[r8,#{self.index}]
+ mov lr,#{self.shares[k]}
  b impact
 miss{k}:""")
         e(f""" b contactDone
@@ -98,6 +133,9 @@ impact:
  movgt r3,#12288
  mov r2,#{self.recovery}
  str r2,[r8,#{self.timer}]
+ str r3,[r8,#{self.strength}]
+ mul r2,r3,lr
+ mov r3,r2,asr #7
 """)
         # Store world midpoint in GL units, then apply bounded normal recoil.
         for axis in (0,1):
@@ -105,16 +143,21 @@ impact:
  mov r2,r2,lsl #6
  add r2,r2,r{axis},lsl #13
  str r2,[r8,#{self.point+8*axis}]
+ ldr r2,[r8,#{self.strength}]
+ mov r2,r2,lsl #1
+ sub r2,r2,r3
+ mul r12,r{axis},r2
+ mov r12,r12,asr #10
+ str r12,[r8,#{self.shift+axis*4}]
  mul r2,r{axis},r3
  mov r2,r2,asr #10
- str r2,[r8,#{self.shift+axis*4}]
  rsb r2,r2,#0
  str r2,[r8,#{self.kick+axis*4}]""")
         e(f""" ldr r2,[r8,#16]
  mul r12,r2,r1
  ldr r2,[r8,#20]
- mul lr,r2,r0
- cmp r12,lr
+ mul r2,r0,r2
+ cmp r12,r2
  movge r0,#1
  mvnlt r0,#0
  mul r1,r0,r3
@@ -123,10 +166,11 @@ impact:
  add r2,r2,r1,lsl #5
  str r2,[r8,#8]
 
- str r3,[r8,#{self.strength}]
+ ldr r3,[r8,#{self.strength}]
  ldr r1,[r8,#12]
+ mul r2,r1,lr
  cmp r3,#3072
- movge r0,r1,asr #1
+ subge r0,r1,r2,asr #8
  strge r0,[r8,#12]""")
         Grade.load(image,grade,'r0')
         e(f' add r0,r0,#4194304\n str r0,[r8,#{self.point+4}]')
@@ -185,3 +229,15 @@ unshifted{k}:
  add r0,r0,r2,asr #2
 flat{k}:""")
         call('glRotatex','r0',0,ONE,0)
+
+        if self.angles:
+            e(f""" ldr r0, ={self.paths[k][0]}
+ sub r1,r9,r0
+ mov r1,r1,lsr #2
+ ldr r0, ={self.angles[k]}
+ ldr r9,[r0,r1]
+ mov r0,r9,lsl #16
+ mov r0,r0,asr #12""")
+            call('glRotatex','r0',0,0,ONE)
+            e(' mov r0,r9,asr #16\n mov r0,r0,lsl #4')
+            call('glRotatex','r0',ONE,0,0)

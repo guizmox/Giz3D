@@ -1,4 +1,5 @@
 """Conservative horizontal frustum planes for fixed-pitch, yaw-only cameras."""
+from giz3d.hog import asset
 import math
 import struct
 import numpy as np
@@ -40,14 +41,14 @@ def groups(mesh, camera):
 
 def draw_static(image, call, mesh, camera, enabled, lag=None):
     planes,clusters = groups(mesh,camera)
-    vertex=image.add(mesh.vertices)
+    vertex=asset(image,'world.vtx',mesh.vertices)
     mesh.bind(call,vertex)
     if not enabled:
         data=b''.join(g[-1] for g in clusters)
-        call('glDrawElements',4,len(data)//2,5123,image.add(data))
+        call('glDrawElements',4,len(data)//2,5123,asset(image,'world.idx',data))
         return 1
     table=image.add(planes.tobytes())
-    records=b''.join(struct.pack('<iiiII',x,z,pad,len(indices)//2,image.add(indices))
+    records=b''.join(struct.pack('<iiiII',x,z,pad,len(indices)//2,asset(image,'world.idx',indices))
                      for x,z,pad,indices in clusters)
     first=image.add(records)
     # r9 addresses two normals and r10 a 20-byte record. WinCE preserves both.

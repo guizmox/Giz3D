@@ -22,6 +22,7 @@ class Animations(unittest.TestCase):
         tracks=[(-1,eye,eye,angles,np.array([[0,0,0],[4,0,0]])),
                 (0,eye,eye,angles,np.array([[0,0,0],[0,2,0]]))]
         palette=skeleton(tracks,skin=True)
+        np.testing.assert_array_equal(skeleton(iter(tracks),skin=True),palette)
         xyz=np.array([[0.,0.,1.]])
         w=np.array([[.25,.75]])
         p=deform(xyz,w,palette)
@@ -51,6 +52,13 @@ class Animations(unittest.TestCase):
         with self.assertRaises(ValueError):pose_bank(loop,1e6)
         np.testing.assert_array_equal(np.frombuffer(scale_bank(mesh[:,0],[0,1,2],[1,2]),'<i4').reshape(2,2,3)[1],[[0,1,2],[18,19,20]])
 
+    def test_scale_promotes_before_arithmetic(self):
+        points=np.array([[20000,-20000,0]],dtype='<i2')
+        scaled=scale_bank(points,[0,0,0],[2])
+        np.testing.assert_array_equal(np.frombuffer(scaled,'<i4'),[40000,-40000,0])
+        with self.assertRaises(ValueError):
+            scale_bank(points,[0,0,0],[1<<20])
+
     def test_tracks(self):
         raw=ballistic([[1.,2.,3.]],[(10,-8)],2,[5],[60],[40],3)
         t=np.frombuffer(raw,'<i4').reshape(1,3,1,5)
@@ -68,6 +76,38 @@ class Animations(unittest.TestCase):
         raw=segment(100,0,lambda t: np.column_stack((t,179+2*t,t,t,t)))
         poses=np.array(list(samples_ms(raw)))/65536
         np.testing.assert_allclose(poses[:,1],179+np.arange(100)*.02,atol=.0011)
+
+    def test_native_track_boundaries(self):
+        from .smooth import emit_camera
+        from .scene import build,ColorMesh
+        from .preview_ce import run
+        from struct import pack
+        track=segment(64,0,lambda t:np.column_stack((t,t,t,t,t)))
+        track+=segment(51,64,lambda t:np.column_stack((2+t,t,t,t,t)))
+        times=[-1,0,63,64,114,115,900]
+        poses=list(samples_ms(track))
+        outputs=[]
+        def setup(image,call):
+            source=image.add(track)
+            state=image.add(pack('<III',source,0,0))
+            image.emit(f' ldr r8, ={state}')
+            return ColorMesh.from_faces([[(0,0,-500),(5,0,-500),(0,5,-500)]],[[1,2,3]])
+        def draw(image,call,context):
+            outputs.append(image.add(bytes(20)))
+            ticks=image.add(np.asarray(times,'<i4').tobytes())
+            image.emit(f''' ldr r0,[r8,#8]
+ ldr r1, ={ticks}
+ ldr r3,[r1,r0,lsl #2]
+ add r0,r0,#1
+ str r0,[r8,#8]''')
+            image.emit(emit_camera(outputs[-1],0,4,duration_ms=len(poses)))
+            context.draw(image,call)
+        binary=build('Cuts',draw,setup=setup)[0]
+        results=[]
+        run(bytes(binary),len(times),observe=lambda i,r:results.append(r(outputs[-1])))
+        self.assertEqual(results,[poses[min(max(0,t),len(poses)-1)][0] for t in times])
+        self.assertNotIn('movgt r3,r1',emit_camera(1024,0,4))
+        with self.assertRaises(ValueError):emit_camera(1024,0,4,duration_ms=0)
 
     def test_particles(self):
         def bake():

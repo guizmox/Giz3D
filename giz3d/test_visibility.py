@@ -8,6 +8,34 @@ from .occlusion import occluded
 from .tile_frustum import bounds
 
 class Visibility(unittest.TestCase):
+ def test_axis_aligned_cone(self):
+  from .scene import build,ColorMesh
+  from .preview_ce import run
+  # At heading 96, the 45 degree cone has an exactly zero first X component.
+  # Its centre line intersects this batch far outside the overhead rectangle.
+  axes=angular.heading_tables(45.)[2][96*16:97*16]
+  self.assertEqual(struct.unpack('<4i',axes),(0,-4096,4096,0))
+  plan=struct.pack('<5I',7,20,0,0,0)+struct.pack('<iiiI6H',6000,-6000,4096,12,0,1,2,2,1,0)
+  def draw(image,call,context):
+   nonlocal bank
+   state=image.add(bytes(44))
+   bank=image.add(plan+bytes(1040))
+   image.emit(f''' ldr r8, ={state}
+ ldr r10, ={bank}
+ ldr r0,[r8]
+ add r0,r0,#1
+ ldr r2, ={image.add(axes)}
+ cmp r0,#2
+ moveq r2,#1
+ movgt r2,#0''')
+   arm_visibility.emit_filter(image.emit,len(plan),' mov r0,#0\n mov r1,#0')
+   ColorMesh.from_faces([[(0,1,-500),(1,0,-500),(0,0,-500)]],[(255,255,255)]).draw(image,call)
+  bank=0
+  binary=build('Clip',draw)[0]
+  history=[]
+  run(bytes(binary),3,observe=lambda i,rd:history.append(rd(bank+len(plan))))
+  self.assertEqual(history,[7,0,7])  # Cone, overhead, full.
+
  def test_placements(self):
   shared=spatial.SharedPlacements()
   def owner(n,y=7,yaw=13,asset=1,interaction='shared'):

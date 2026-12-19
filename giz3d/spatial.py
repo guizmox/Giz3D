@@ -50,7 +50,15 @@ def terrain_indices(grid,step,split,far):
   return ((y*w+x)*step*scale).ravel()
  def triangles(a,d):
   return np.stack([a,a+d,a+w*d,a+w*d,a+d,a+d+w*d],1).reshape(-1,3)
- gi=triangles(cells(1),step)
+ if (h-1)%step or (w-1)%step:
+  # Include a short strip at each non-divisible edge. Only complete
+  # pairs of full-size cells below can be replaced by a coarse parent.
+  y,x=np.mgrid[0:h-1:step,0:w-1:step]
+  xx,yy=np.minimum(x+step,w-1),np.minimum(y+step,h-1)
+  a,b,c,d=y*w+x,y*w+xx,yy*w+x,yy*w+xx
+  gi=np.stack([a,b,c,c,b,d],axis=-1).reshape(-1,3)
+ else:
+  gi=triangles(cells(1),step)
  a=cells(2)
  vertices=grid.reshape(h*w,-1)
  checks=np.array([i*w+j for i in range(3) for j in range(3)])*step

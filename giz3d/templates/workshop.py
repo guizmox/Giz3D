@@ -1,4 +1,5 @@
 """Textured geometry and UI helpers for the advanced samples."""
+from giz3d.hog import asset
 from pathlib import Path
 import math
 import numpy as np
@@ -148,20 +149,30 @@ def surface(image,call,dirt):
     Page.from_rgb(texture,texture=404).upload(image,call,mipmaps=True)
 
 
-def ground(image,call,grade):
+def ground(image,call,grade,*,stations=(),tint=None):
+    """Bake longitudinal and transverse lighting into a single terrain draw."""
     import struct
-    n=len(grade.z)-1
-    v=image.add(b''.join(struct.pack('<4h4Bii',x*2048,round(grade.h[k]*64),
-                                    round(grade.z[k]*64),0,*((184,165,148) if n>6 else (115,135,156)),255,
-                                    x*4*ONE,round(grade.z[k]*ONE/8))
-                         for j in range(n) for k in (j,j+1) for x in (-1,1)))
+    xs=(-32,*stations,32)
+    if any(x>=y for x,y in zip(xs,xs[1:])):
+        raise ValueError('Ground stations must increase inside the 64 m span')
+    n=(len(grade.z)-1)*(len(xs)-1)
+    data=bytearray()
+    for j in range(len(grade.z)-1):
+        for a,b in zip(xs,xs[1:]):
+            for k in (j,j+1):
+                z=grade.z[k]
+                for x in (a,b):
+                    color=tint(x,z) if tint else (115,135,156)
+                    data.extend(struct.pack('<4h4Bii',round(x*64),round(grade.h[k]*64),
+                        round(z*64),0,*color,255,round(x*ONE/8),round(z*ONE/8)))
+    v=asset(image,'ground.vtx',data)
     call('glBindTexture',3553,404)
     call('glEnable',3553)
     call('glEnableClientState',0x8078)
     call('glVertexPointer',3,5122,20,v)
     call('glColorPointer',4,5121,20,v+8)
     call('glTexCoordPointer',2,5132,20,v+12)
-    call('glDrawElements',4,n*6,5123,image.add(light.split_indices(n)))
+    call('glDrawElements',4,n*6,5123,asset(image,'ground.idx',light.split_indices(n)))
     call('glDisableClientState',0x8078)
     call('glDisable',3553)
 

@@ -13,10 +13,10 @@ def defaults(title):
                 product=None, save_title=None, strict_identity=False)
 
 
-def preflight(title, publisher, version, path=None):
+def preflight(title, publisher, version, path=None, *, product=None):
     source = Path(path) if path is not None else Path('gcr.json')
     cfg = defaults(title)
-    cfg.update(publisher=publisher, version=list(version))
+    cfg.update(publisher=publisher, version=list(version), product=product)
     if path is not None or source.exists():
         data = json.loads(source.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict) or data.keys()-cfg.keys():

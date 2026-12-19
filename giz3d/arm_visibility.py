@@ -137,6 +137,8 @@ neutralAxes:
  str r3,[r8,#{off}]''')
  emit(f''' @ Set top centre only after the neutral cone has both constant offsets.
  cmp r2,#1
+ @ Tag both flat modes after saving axes. Zero is a valid Q12 normal component.
+ movle r4,#0x80000000
 {setup}
  mov r2,#0
  str r2,[r8,#{state+12}]
@@ -151,7 +153,7 @@ material9:
  sub r2,r1,r10
  str r2,[r9,#8]
  {"str r9,[sp,#20]" if directions is not None else ""}
- cmp r4,#0
+ cmp r4,#0x80000000
  beq flatRun9
  {f'ldr r9,[r8,#{state+16}]' if directions is not None else ''}
 run9:

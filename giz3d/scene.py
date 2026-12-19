@@ -1,4 +1,5 @@
 """Small indexed RGB mesh and fixed-point CE scene host, without external assets."""
+from giz3d.hog import asset
 from dataclasses import dataclass
 import struct
 import numpy as np
@@ -47,18 +48,18 @@ class ColorMesh:
         if not hasattr(image,'mesh_buffers'):
             image.mesh_buffers={}
         if self not in image.mesh_buffers:
-            image.mesh_buffers[self]=(image.add(self.vertices),image.add(self.indices))
+            image.mesh_buffers[self]=(asset(image,'model.vtx',self.vertices),asset(image,'model.idx',self.indices))
         vertices,indices=image.mesh_buffers[self]
         self.bind(call,vertices)
         call('glDrawElements',4,len(self.indices)//2,5123,indices)
 
 def build(title,draw,*,setup=None,keys='',interval=33,background=(27,50,62),
-          lens=(256,160,120,12000),size=(320,240),limit=0xd0000,publisher='Independent',version=(1,0,0,0),profile=None):
+          lens=(256,160,120,12000),size=(320,240),limit=0xd0000,publisher='Independent',version=(1,0,0,0),profile=None,hog=None,product=None):
     """Link one scene. setup and draw emit ARM/GLES once per layout pass.
     r8/r9/r10 are user-owned, r11 holds the frame tick in milliseconds.
     A draw callback receives (image,call,context) with setup's return value.
     """
-    review=gcr.preflight(title,publisher,version,profile)
+    review=gcr.preflight(title,publisher,version,profile,product=product)
     cfg=review['identity']
     title=cfg['title']
     width,height=size
@@ -68,12 +69,20 @@ def build(title,draw,*,setup=None,keys='',interval=33,background=(27,50,62),
             and all(0<=v<=255 for v in background)):raise ValueError('scene settings')
     def emit_scene(image):
         from .system_ce import Services
+        if hog is not None:
+            import re
+            from .hog import Bank
+            if not cfg['product'] or not re.fullmatch(r'[A-Z0-9_-]{1,8}\.HOG',hog):
+                raise ValueError("A HOG requires a GZGA code and an uppercase 8.3 name")
+            image.bank=Bank(image,cfg['product'],hog)
         state=State(image)
         call,emit=state.call,image.emit
         services=Services(image)
         image.panels=services.panel
         msg,shell,saved=wince.start(image,call,title,width,height,services=services)
         wince.media_event(call,emit,lambda s:image.add((s+'\0').encode('utf-16le')),shell)
+        if hog is not None:
+            image.emit(' b loadAssets\nassetsReady:')
         state.init()
         call('glViewport',0,0,width,height)
         call('glDepthRangex',0,ONE)
@@ -104,7 +113,10 @@ def build(title,draw,*,setup=None,keys='',interval=33,background=(27,50,62),
                 image.sound.close(image)
             services.release()
         wince.finish(image,call,shell,saved,on_return=release)
-        return {'message':msg,'shell':shell}
+        info={'message':msg,'shell':shell}
+        if hog is not None:
+            info['files']=image.bank.loader(image)
+        return info
     def metadata(rva):
         return version_resource(rva,cfg['version'],gcr.strings(cfg))
     result=link(emit_scene,wince.ordinals(),limit=limit,resource=metadata)

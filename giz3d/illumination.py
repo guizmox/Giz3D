@@ -1,4 +1,5 @@
 """Small fixed-function light patches. World coordinates, linear additive RGB."""
+from giz3d.hog import asset
 import struct
 from giz3d import P
 import numpy as np
@@ -54,24 +55,54 @@ def upload(image,call,texture=403):
     call('glBindTexture',3553,texture)
     for param in (10240,10241):
         call('glTexParameterx',3553,param,9729)
-    call('glTexImage2D',3553,0,6407,256,64,0,6407,33635,image.add(falloff().tobytes()))
+    call('glTexImage2D',3553,0,6407,256,64,0,6407,33635,asset(image,'light.rgb565',falloff().tobytes()))
 
 
-def draw(image,call,data,texture=403):
-    """Draw up to 256 additive quads after opaque geometry, keeping depth tests."""
+def draw(image,call,data,texture=403,*,shadow=False,follow=None):
+    """Draw up to 256 additive or multiplicative quads after opaque geometry, keeping depth tests."""
     if not data or len(data)%80 or len(data)>256*80:
         raise ValueError("Expected 1..256 light quads")
-    v=image.add(data)
+    if follow is None:
+        v=asset(image,'lights.vtx',data)
+    else:
+        # Keep mutable material instances out of the immutable asset cache.
+        # Baked heights support flat, raised and constant-grade paths.
+        if len(follow)*80!=len(data):
+            raise ValueError('Supply one (X slot, Z slot, width, depth) per quad')
+        v=asset(image,'patches.vtx',data)
+        for i,(x,z,w,d) in enumerate(follow):
+            if not (1<=w<=127 and 1<=d<=127):
+                raise ValueError('Use small integral half extents')
+            image.emit(f""" ldr r0,[r8,#{x}]
+ ldr r1,[r8,#{z}]
+ mov r0,r0,asr #10
+ mov r1,r1,asr #10
+ ldr r2, ={v+i*80}
+ sub r3,r0,#{w}
+ strh r3,[r2]
+ strh r3,[r2,#40]
+ add r3,r0,#{w}
+ strh r3,[r2,#20]
+ strh r3,[r2,#60]
+ sub r3,r1,#{d}
+ strh r3,[r2,#4]
+ strh r3,[r2,#24]
+ add r3,r1,#{d}
+ strh r3,[r2,#44]
+ strh r3,[r2,#64]""")
     call('glBindTexture',3553,texture)
     call('glEnable',3553)
     call('glEnable',3042)
-    call('glBlendFunc',1,1)
+    if shadow:
+        call('glBlendFunc',0,769)  # GL_ZERO, GL_ONE_MINUS_SRC_COLOR
+    else:
+        call('glBlendFunc',1,1)
     call('glDepthMask',0)
     call('glEnableClientState',0x8078)
     call('glVertexPointer',3,5122,20,v)
     call('glColorPointer',4,5121,20,v+8)
     call('glTexCoordPointer',2,5132,20,v+12)
-    call('glDrawElements',4,len(data)//80*6,5123,image.add(split_indices(len(data)//80)))
+    call('glDrawElements',4,len(data)//80*6,5123,asset(image,'lights.idx',split_indices(len(data)//80)))
     call('glDisableClientState',0x8078)
     call('glDepthMask',1)
     call('glBlendFunc',770,771)

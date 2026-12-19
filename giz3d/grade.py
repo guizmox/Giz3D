@@ -1,4 +1,5 @@
 """One-dimensional ground profile for low-cost native scenes, metres along Z."""
+from giz3d.hog import asset
 import math
 import numpy as np
 from .scene import ONE
@@ -22,7 +23,7 @@ class Grade:
         # The simulation grid keeps |z| < 64. One indexed load per camera.
         values=[(round(self.height(z)*64*ONE),round(self.slope(z)*ONE))
                 for z in np.arange(-64,64,1/16)]
-        return image.add(np.asarray(values,dtype='<i4').tobytes())
+        return asset(image,'grade.bin',np.asarray(values,dtype='<i4').tobytes())
 
     @staticmethod
     def load(image,address,reg,field=0):

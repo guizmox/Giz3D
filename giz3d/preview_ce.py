@@ -4,7 +4,7 @@ Run in a fresh process. Only a subset of the generated instructions and GLES
 calls is supported. No clock, filesystem or device access from the guest.
 """
 from .wince import ordinals
-def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,inputs=None,observe=None,draw_stats=None,audio=None,uploads=None,instructions=None):
+def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,inputs=None,observe=None,draw_stats=None,audio=None,uploads=None,instructions=None,files=None):
  """Send optional named shell notifications or SD events at frame boundaries."""
  if frames<1 or dt<1:raise ValueError('frames and step must be positive')
  # inputs maps frame numbers to sequences of key-down (+) and key-up (-) events.
@@ -38,7 +38,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
  dataEnd=dataStart+struct.unpack_from('<I',b,424)[0]
  assert textEnd<=dataStart<dataEnd<=0xd0000
  for i in range(3):
-  n,a,raw,p=struct.unpack_from('<4I',b,384+i*40);mem[65536+a:65536+a+n]=b[p:p+n]
+  n,a,raw,p=struct.unpack_from('<4I',b,384+i*40);mem[65536+a:65536+a+min(n,raw)]=b[p:p+min(n,raw)]
  ordMap={v:k for k,v in ordinals().items()}
 
 
@@ -98,6 +98,9 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
  prepared=set()
  wave_clock=0
  wave_paused=False
+ # A read-only development card, supplied by the caller. Never touch host paths.
+ card={('\\sd card\\'+key.replace('/','\\')).lower():value for key,value in (files or {}).items()}
+ handles={}
  def api(k):
   nonlocal wave_clock,wave_paused
 
@@ -106,6 +109,29 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   x,y,w,h=a[:4]
   if k in ('eglDestroySurface','eglDestroyContext','eglTerminate','DestroyWindow'):
    cleanup.append(k)
+  if k=='GetModuleFileNameW':
+   path='\\SD Card\\AUTORUN.EXE'
+   data=(path+chr(0)).encode('utf-16le')
+   assert x==0 and w>len(path)
+   mem[y:y+len(data)]=data
+   return len(path)
+  if k=='CreateFileW':
+   assert y==0x80000000 and a[4]==3 and frames_done==0
+   data=card.get(wide(x).lower())
+   if data is None:return 0xffffffff
+   assert not handles
+   handles[0x6754]=data
+   return 0x6754
+  if k=='ReadFile':
+   assert frames_done==0 and dataStart<=y<=y+w<=dataEnd
+   data=handles[x][:w]
+   handles[x]=handles[x][len(data):]
+   mem[y:y+len(data)]=data
+   wr(h,len(data))
+   return 1
+  if k=='CloseHandle' and x in handles:
+   del handles[x]
+   return 1
   if k.startswith('waveOut'):
    if k=='waveOutOpen':
     assert rd(w)==65537 and rd(w+4)==11025 and rd(w+12)==0x80001
@@ -236,10 +262,10 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    arrays[k]=xy
    getattr(G,k)(2,5126,0,xy)
   elif k=='glVertexPointer':
-   assert (x,y,w) in ((3,5122,12),(3,5122,20),(2,5122,4)),(x,y,w,h,hex(r[14]))
+   assert (x,y,w) in ((3,5122,12),(3,5122,20),(2,5122,4),(2,5122,8)),(x,y,w,h,hex(r[14]))
    G.glVertexPointer(x,y,w,ptr(h))
   elif k=='glColorPointer':
-   assert (x,y)==(4,5121) and w in (12,20)
+   assert (x,y)==(4,5121) and w in (8,12,20)
    G.glColorPointer(x,y,w,ptr(h))
   elif k=='glDrawElements':
    if draw_stats is not None:draw_stats(frames_done,x,y)
@@ -252,7 +278,7 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   else:raise ValueError(k)
   assert G.glGetError()==0,k
   return 1
- for step in range(frames*24000+20000):
+ for step in range(frames*24000+20000+(1200000 if files else 0)):
   if pc==0xf000ff04:
    if focus:
     r[:4]=[1,focus.pop(0),0,0]
@@ -264,6 +290,9 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    continue
   if pc==0xf000ff00:
    assert r[13]==0xdfff0 and r[4]==0x1234abcd and r[0]==0
+   assert not handles
+   if files is not None and not frames_done and expected:
+    raise ValueError("No frames produced with the supplied card")
    assert frames_done==expected and cleanup==['eglDestroySurface','eglDestroyContext','eglTerminate','DestroyWindow']
    E.eglMakeCurrent(D,None,None,None)
    E.eglDestroyContext(D,ctx);E.eglDestroySurface(D,s);E.eglTerminate(D)
@@ -338,17 +367,21 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
     assert not ins&32
     v=(signed(r[ins&15])>>(ins>>7&31))&0xffffffff
   op=ins>>21&15
-  if op==2 and ins&0x100000:z=u==v;lt=signed(u)<signed(v);hi=u>v;negative=bool((u-v)&0x80000000)
-  if op in (4,12) and ins&0x100000:
-   # ADDS followed by MI and ORRS followed by NE in camera and light guards.
-   vflags=((u+v) if op==4 else (u|v))&0xffffffff
-   z=vflags==0;negative=bool(vflags&0x80000000)
-   if op==4:lt=signed(u)+signed(v)<0;hi=(u+v)>0xffffffff and not z
-  if op==8:
+  if op==10 or (op==2 and ins&0x100000):
+   # CMP and SUBS share subtraction flags. N follows the wrapped sign.
+   z=u==v;lt=signed(u)<signed(v);hi=u>v;negative=bool((u-v)&0x80000000)
+   if op==10:continue
+  elif op==11 or (op==4 and ins&0x100000):
+   # CMN and ADDS share addition flags. HI requires carry and !Z.
+   total=u+v
+   z=(total&0xffffffff)==0;negative=bool(total&0x80000000)
+   lt=signed(u)+signed(v)<0;hi=total>0xffffffff and not z
+   if op==11:continue
+  elif op==12 and ins&0x100000:
+   z=(u|v)==0;negative=bool((u|v)&0x80000000)
+  elif op==8:
    assert ins&0x100000 and (ins&0x2000000 or not (ins&0xff0))
    z=(u&v)==0;negative=bool((u&v)&0x80000000)
    continue
-  if op==10:z=u==v;lt=signed(u)<signed(v);hi=u>v
-  elif op==11:z=(u+v)&0xffffffff==0;lt=signed(u)+signed(v)<0;hi=not lt and not z
-  else:r[dst]={12:u|v,3:v-u,0:u&v,1:u^v,2:u-v,4:u+v,13:v,15:~v}[op]&0xffffffff
+  r[dst]={12:u|v,3:v-u,0:u&v,1:u^v,2:u-v,4:u+v,13:v,15:~v}[op]&0xffffffff
  raise RuntimeError('No exit')

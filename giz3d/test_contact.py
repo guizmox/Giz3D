@@ -9,6 +9,41 @@ from .kinetics import TickScale
 
 
 class Contacts(unittest.TestCase):
+    def test_local_cell_edges(self):
+        g=Grid(8,8,1)
+        for u in (.8,7.8):
+            r,c,*_=g.local(u,u,0,0)
+            self.assertEqual((r.item(),c.item()),g.cell(u,u))
+        for u in (-8,25):
+            self.assertEqual(g.local(u,0,0,1)[0].size,0)
+
+    def test_claims_require_free_path(self):
+        floor=np.ones((5,5),np.uint8)
+        z,x=np.indices(floor.shape,dtype=np.int16)
+        blocked=np.zeros_like(floor)
+        blocked[:,2]=1
+        def claim(seed):
+            return assign_contacts(floor,blocked,seed,floor*0,[(4,2)],x,z,0)[1]
+        self.assertFalse(claim((2,0)).any())
+        with self.assertRaises(ValueError):claim((2,2))
+        with self.assertRaises(ValueError):claim((-1,0))
+        blocked[0,2]=0
+        self.assertEqual(claim((2,0))[2,4],1)
+
+    def test_terrain_edge_coverage(self):
+        from .spatial import terrain_indices
+        for h,w in ((9,9),(8,9),(9,8),(8,8),(2,2)):
+            z,x=np.indices((h,w))
+            grid=np.stack((x,x*0,z),axis=-1)
+            idx,lo,hi,near,far=terrain_indices(grid,2,20,30)
+            for distance in (10,25):
+                active=(near<distance)&(distance<=far)
+                pts=grid.reshape(-1,3)[idx[active]][:,:,[0,2]]
+                self.assertEqual(pts[:,:,0].max(),w-1)
+                self.assertEqual(pts[:,:,1].max(),h-1)
+                area=np.abs(np.linalg.det(pts[:,1:]-pts[:,:1])).sum()/2
+                self.assertAlmostEqual(area,(h-1)*(w-1))
+
     def test_packed(self):
         g=Grid(10,4,8,(-40,-16))
         mask=np.zeros(g.shape,bool)

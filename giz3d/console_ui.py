@@ -416,6 +416,15 @@ restore21:
  ldr r3,[r1,#72]
  ldr r12, ={s.saved}
  ldmia r12,{{r8-r11,lr}}''')
+ # Game reads its previous timestamp from memory after the scene pump
+ # replaces r11. Move that timestamp past the entire outermost modal.
+ # Preserve the zero sentinel if the menu opened before the first tick.
+ if hasattr(i,'game_clock'):
+  e(f''' ldr r1, ={i.game_clock}
+ ldr r2,[r1]
+ cmp r2,#0
+ addne r2,r2,r0
+ strne r2,[r1]''')
  if is_game:
   e(f' ldr r1, ={s.shell}\n ldr r1,[r1,#28]\n cmp r1,#0\n cmpne r1,#2\n addeq r11,r11,r0')
  else:e(' add r11,r11,r0')

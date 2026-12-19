@@ -30,6 +30,8 @@ class Geometry(unittest.TestCase):
 
     def test_rigid(self):
         v,f=cuboid((-2,-4,-1),(2,4,1))
+        a,b,c=(v[:,:3].astype(float)/65536)[np.reshape(f,(-1,3))].transpose(1,0,2)
+        self.assertTrue(((np.cross(b-a,c-a)*a).sum(axis=1)>0).all())
         t=np.zeros((1,2,5),'<i4')
         t[0,1,0]=10*65536
         _,p,a,i,_=rest_stream(v,f,t)

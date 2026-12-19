@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "giz3d"
-version = "0.2.39"
+version = "0.2.42"
 description = "Giz3D — a fixed-point 3D engine and native ARM build tools for the Gizmondo"
 readme = "README.md"
 requires-python = ">=3.12"

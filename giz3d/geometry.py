@@ -71,5 +71,7 @@ def cuboid(lo,hi,brightness=(255,)*6):
    v=verts[k*4+j];v[:3]=np.rint((lo+(hi-lo)*sign)*ONE)
    v[3]=int(brightness[k])*0x10101-0x1000000
    v[4:]=[a*ONE,b*ONE]
-  faces.extend([4*k+j for j in (0,1,2,2,1,3)])
+  # Positive faces reverse winding while retaining their original UVs.
+  order=(0,2,1,2,3,1) if k%2 else (0,1,2,2,1,3)
+  faces.extend([4*k+j for j in order])
  return verts,faces

@@ -9,6 +9,12 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [game](../giz3d/game.py) | [Game API](high-level.md), OBJ import and scene definitions. |
 | [game_arm](../giz3d/game_arm.py) | ARM simulation, collision map, controls, events and HUD. |
 | [game_visibility](../giz3d/game_visibility.py) | Static geometry grouping and horizontal visibility. |
+| [drivers](../giz3d/drivers.py) | [Arena pursuit and vehicle pair contacts](drivers.md) |
+| [deform](../giz3d/deform.py) | [Independent staged damage per mesh](deform.md) |
+| [guards](../giz3d/guards.py) | [Perception, cover and movement](guards.md) |
+| [magazine](../giz3d/magazine.py) | [Firing cadence and reload](magazine.md) |
+| [hog](../giz3d/hog.py) | [Per-game SD asset banks](hog.md) |
+| [motion](../giz3d/motion.py) | [Walking and driving with inertia](motion.md) |
 | [starter_assets](../giz3d/starter_assets.py) | Procedural starter art and level construction. |
 | [test_game](../giz3d/test_game.py) | API and ARM behavior checks. See also [full playthroughs](../tests/playthrough.py). |
 | [`__init__`](../giz3d/__init__.py) | Offline geometry, tiling and rendering policy. No runtime dependency on Python. |

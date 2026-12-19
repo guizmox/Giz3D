@@ -1,68 +1,69 @@
-# Advanced Giz3D samples
+# Giz3D 0.2.42 · Two playable examples
 
-Run these commands from the repository root with the dependencies in the README installed.
+Install one demo per card. Extract the inner SD ZIP to the root, leaving AUTORUN.EXE beside the [product directory](hog.md). For PocketHLE, extract the VHD from the matching PocketHLE ZIP. The build compares the card and disk contents byte for byte. **Home** pauses and **Stop** restarts either game.
 
-```sh
-python -m giz3d init out/tactical --template tactical
-python -m giz3d init out/derby --template derby
-python out/tactical/main.py
-python out/derby/main.py
-PYTHONPATH=. python tests/showcases.py out
-```
+| Demo | SD files alongside AUTORUN.EXE | Goal |
+| --- | --- | --- |
+| Iron Oval | GZGA200071/IRON.HOG | Score six forward strikes in one minute. |
+| Cold Relay | GZGA200070/RELAY.HOG | Clear the depot before the twelfth hit. |
 
-Use a fresh folder for each init. Extract one SD archive at a time to the root of a compatible development card. Both use AUTORUN.EXE. The PocketHLE archives each contain a fixed FAT16 VHD. The examples start in gameplay. See [release requirements](gcr.md) before distribution.
-
-## Cold Relay
-
-Use Up and Down to move and Left and Right to turn. Tap Play to fire. Stop resets the mission. Home pauses. Engage six guards before taking twelve hits. Use cargo stacks for cover. The shot checks horizontal alignment and walls. Elevation is assisted, with no manual vertical aim. Guards face the player from fixed positions in standing or crouched poses. They take turns testing visibility every 640 ms within 20 metres. The two raised walkways overlook a lower service lane.
-
-Guards fall over 600 ms and roll onto one shoulder. The body remains until restart. A short red burst marks the hit. The result screen waits for the final fall. The sky wraps around the yard with mirrored edges.
-
-The shared illumination atlas supplies lamp pools, halos, a flashlight and muzzle flash. World lights use additive blending with depth testing and disabled depth writes. The muzzle flash follows recoil and is composited over the rifle. The split geometry follows the ramps. These effects do not cast real-time shadows.
+Both development builds start in gameplay. They still require the Gizmondo Games logo and the approved Giz3D title card before release. See [the build review](gcr.md) and each game's gcr-report.json for outstanding checks including system overlays, volume, drivers and media handling.
 
 ## Iron Oval
 
-Hold Play to accelerate. Down brakes and reverses. Left and Right steer. Stop restarts and Home pauses. Land six closing impacts driving forward at 6.25 m/s or more before 60 seconds expire. Turn across the other cars' paths to intercept them. Slower touches also produce a reaction without scoring.
+Hold **Play** to accelerate, use **Left/Right** to steer and **Down** to brake and reverse. Try leaving the car parked for the first three seconds. The opponents will drive into it, but only your own attacks score. Then try turning away as the first car approaches to draw it across the other drivers.
 
-Three vehicles follow sampled routes. The player has acceleration, grip and reverse steering. Inside a 3.35 m radius, the relative velocity projected onto the separation vector controls contact. Receding cars are ignored. Scoring also requires a projected closing value of at least 3072 in the fixed-point calculation. A decaying impulse moves the player before wall testing. The other car briefly shifts and yaws during a shared 550 ms cooldown. Sparks originate at the contact midpoint. Paired light patches approximate headlights and rear lamps on each car. Opponents stay on their routes and can overlap. There is no vehicle deformation or full rigid-body simulation.
+The three [drivers](drivers.md) predict where you will be from your velocity, approach on different lines and reverse out of bad contacts. Their masses are 1,270, 1,840 and 1,460 kg. The game tests all six vehicle pairs. Off-centre impacts turn the cars. A scoring hit requires a closing speed of at least 6.25 m/s, forward speed of at least 6.25 m/s and at least 1.56 m/s of your own motion towards the contact. Damage and separation run independently of scoring.
 
-## Motion in 0.2.39
+The [suspension and handling](motion.md) model lets a car lift over a crest, lose grip and settle on landing. A hard hit can [crumple the front or rear](deform.md) in two steps. Look for bent panels, sparks, fragments and smoke. Lights and contact shadows follow the surface independently of body roll. The arena uses a longitudinal elevation profile and planar vehicle contacts. There are no rollovers, stacked cars or jumps over other vehicles. The collision footprint stays fixed when panels bend.
 
-Cold Relay uses distance-based steps, turn acceleration, head bank and delayed weapon movement. Iron Oval separates axle rotation, contact shadow, chassis motion and chase camera. The two axle samples follow the longitudinal terrain profile. Wheel unloading allows a brief airborne phase. The car loses lateral velocity gradually and its engine, brakes, coasting and reverse gear have distinct responses. Both examples opt into the [framework motion APIs](motion.md).
+## Cold Relay
 
-## Reusing the code
+Use **Up/Down** to walk and **Left/Right** to turn. Tap **Play** to fire once or hold it for automatic fire. The [20-round magazine](magazine.md) reloads automatically in 1.6 seconds. Try passing behind the crates as the guards raise their rifles, then approach from a different angle. Rounds stop on walls and terrain. Vertical aiming is assisted.
 
-- Grade samples a piecewise linear height profile along Z at 1/16 m. A 16 KiB table supplies camera height and chassis inclination. Bake matching geometry separately. Collision and sight queries still use the XZ grid.
-- Game.extension enables optional build-time methods. setup prepares assets, tick emits logic for the 10 ms step, look optionally adjusts the first-person camera, world submits extra geometry, view handles the weapon and hud uses the shared panel atlas. The initial bytes follow the 112-byte game state, up to 140 additional word-aligned bytes. Tick code preserves r8 (state), r9 (keys), r10 (time debt) and r11 (clock). The sample code shows the ARM calling convention.
-- Soundtrack streams one music loop plus a retriggerable effects voice via waveOut. Three 512-byte buffers use 11,025 Hz unsigned mono PCM. Four samples mix per integer addition. Pause, shell handoff and shutdown manage the stream. Verify audio quality, buffering and driver support on hardware.
-- The idle_voice helper selects one of three engine loops by speed. Crashes and skids temporarily take over that voice. Edit giz3d/templates/score.py for the effects. Model builders live in the corresponding example scripts and templates/workshop.py. All generation runs at build time. There is no external asset download.
+Each of the six [guards](guards.md) remembers the last position where it saw you. Walls and allies interrupt its sight line. A close miss prompts it to check cover. Guards can change exits, advance diagonally, pause to aim and sometimes fire a second shot. The level provides short movement lanes. There is no global pathfinder. Every 80 ms one guard makes a decision, so each guard acts on a new observation every 480 ms. Locomotion updates every 20 ms. Walking distance drives the legs, while aiming and lowering the rifle use their own animation. A hit stops movement. The soldier falls and stays on the ground until restart.
+
+The lamps, flashlight, contact shadows, weapon flashes and impact particles use small textured meshes. Lamp pools are baked or additive. There are no dynamic shadow maps. Off-screen guards continue simulating. In the 240-frame standard route, enabling the guard visibility test reduced mean submitted triangles from 3,460 to 2,970 with identical preview pixels.
+
+## Reproduce the tests
+
+Use a fresh output directory and the dependencies in the source README. Run these commands from the source root with Python assertions enabled.
+
+```sh
+python -m giz3d init out/derby --template derby
+python -m giz3d init out/tactical --template tactical
+python out/derby/main.py
+python out/tactical/main.py
+PYTHONPATH=. python tests/showcases.py out --full
+python -m giz3d budget out/*/output/*metrics.csv
+```
+
+The test reads the built executable and HOG, checks the disk against the SD archive and feeds key events into the desktop ARM preview with Mesa. Each game has a 240-frame standard route, a 240-frame pressure route and a winning route. Cold Relay adds 240 frames with all guards alive. The pressure cases exercise sustained fire and a stationary car being struck before accelerating. The victory sequences in tests/win-car.json and tests/win-fps.json last 392 and 344 frames respectively. They verify the goals are reachable. They do not measure human difficulty.
+
+## Results across 1,936 rendered frames
+
+| Game | Peak triangles / 3,800 | Peak draws / 59 | Peak ARM steps after boot | Mapped image V41 → V42 |
+| --- | ---: | ---: | ---: | ---: |
+| Iron Oval | 3,241 | 37 | 15,522 | 752 → 740 KiB |
+| Cold Relay | 3,526 | 46 | 13,460 | 724 → 708 KiB |
+
+| Standard route, same input sequence | V41 mean steps | V42 mean steps | Change | V42 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Iron Oval | 5,539 | 7,976 | +44.0% | 8,874 |
+| Cold Relay | 5,636 | 6,338 | +12.5% | 8,390 |
+
+Counts are simulated ARM dispatches per swap after the first, including conditional instructions and preview transitions. The same controls can lead to different positions in the two versions. The change covers all game and engine changes combined. Neither the graphics driver nor physical device timing is represented. The simulation advances 50 ms per swap by design. The 20 fps target still needs a device test. The Momma audit uses a different counter and cannot establish spare CPU time by subtraction.
+
+The mapped image is end minus base in layout.json. It includes the resident HOG but excludes the OS, driver allocations, additional texture copies and stack. Both builds upload 223,914 texture bytes at startup and zero during the measured gameplay. Three opponents need 304 bytes of live controller state and 2,856 bytes of tables. Six guards use 400 bytes of live state and a 192-byte lane table. These values are included in the mapped image.
+
+For a hardware check, compare frame times while parked in a pile-up, cresting a rise and firing from the walkway with all six guards active. Check engine response, clipping on the handheld speaker, reload timing, pause and restart. Keep the two game cards separate.
+
+## Customising a game
+
+Start with the generated main.py. The optional controllers in giz3d/drivers.py, guards.py, magazine.py and motion.py contain the simulation. The templates supply scoring, feedback and models. The build packs the source materials in giz3d/templates/materials.png into a 256 × 256 RGB565 atlas. Both games also use a 128 × 128 ground texture with mip levels and a shared lighting atlas. All runtime assets are included in the HOG.
+
+The sound mixer streams one music loop plus a retriggerable effect using three 512-byte buffers at 11,025 Hz unsigned mono. Iron Oval checks the engine loop at each new buffer, about every 46 ms. Crashes and skids temporarily take over that voice. Adjust the effects in giz3d/templates/score.py.
 
 ## Sound sources
 
 Cold Relay uses military percussion, brass and strings. Iron Oval uses overdriven guitars, bass and drums. The build reads the rendered mono loops from giz3d/templates/relay.u8 and iron.u8. To change the arrangements, edit tools/render_scores.py and run OMP_NUM_THREADS=1 python tools/render_scores.py from the repository root with libfluidsynth.so.3 and TimGM6mb.sf2 installed. The optional first argument overrides the SoundFont path. The instrument bank is not included. Ordinary builds need neither the synthesizer nor the bank.
-
-## Measured workload
-
-Each deterministic replay covers 240 swaps at a simulated 50 ms interval, using a local ARM interpreter, simulated CE calls and desktop OpenGL. The counts include HUD draws and triangle strips. Raw frame and audio dumps are written only when an output root is passed to the test.
-
-| Replay | Draws median / p95 / max | Triangles median / p95 / max | EXE bytes |
-| --- | --- | --- | --- |
-| Cold Relay | 25 / 27 / 28 | 3538 / 3556 / 3576 | 722944 |
-| Iron Oval | 25 / 27 / 28 | 2756 / 3176 / 3368 | 747008 |
-
-Each scene uploads 223,914 texture bytes before the first swap and zero on subsequent sampled frames. The two advanced samples have regression limits of 59 draws and 3,800 triangles per frame. A separate synthetic test triggers all six guards in six successive frames and peaks at 3,656 triangles. They do not predict frame time. Test fill rate, transparency, pauses, physical controls and audio on a real device. The 20 fps cap is a target.
-
-The 0.2.39 replay uses identical controls for both versions. Iron Oval restarts at 7.5 seconds to show a separate crest approach. Excluding the first swap, the interpreter recorded these dispatch steps per frame across 239 frames. The arm_steps field counts interpreter iterations, including skipped conditions and harness transitions. Host driver, audio playback and GPU execution time are outside this count.
-
-| Scene | 0.2.38 mean | 0.2.39 mean | 0.2.39 p95 | 0.2.39 peak |
-| --- | ---: | ---: | ---: | ---: |
-| Cold Relay | 3713 | 4001 | 4873 | 7908 |
-| Iron Oval | 4134 | 5307 | 6049 | 6154 |
-
-The Momma 0026 garden driving comparison reports a p95 of 158,907 ARM instructions, 3,865 triangles and 64 draws. Those PocketHLE measurements describe a working workload. Counter definitions, fill cost and driver work differ from this harness. Direct subtraction cannot establish CPU headroom or a guaranteed frame rate.
-
-## Material sources and tradeoffs
-
-The original generated texture sheet in giz3d/templates/materials.png is an offline source. The build packs sixteen tiles into one 256 by 256 RGB565 page with inset UVs. The two samples also use a separate 128 by 128 ground texture with precomputed mip levels, a shared light atlas and the system font. The build outputs contain all runtime assets. Keep the source sheet in the repository when updating the templates.
-
-The compact grid saves 192 KiB per demo. Static mesh clusters still use frustum tests. The handheld draws the guards from two shared models. Iron Oval uses a tapered body, separate cage bars, rims and a wagon variant. Surface wear is baked. The dust effect uses camera-space light patches, so it only approximates wheel spray.

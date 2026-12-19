@@ -9,6 +9,9 @@ def export(directory,name,result,*,files=None,product=None):
     if not re.fullmatch(r'[A-Za-z0-9_-]+',name):
         raise ValueError('use a simple file stem')
     exe,layout,asm,metadata=result
+    if isinstance(metadata,dict) and metadata.get('files'):
+        if files is not None:raise ValueError("Cannot replace linked resources")
+        files=metadata['files']
     review=metadata.get('gcr') if isinstance(metadata,dict) else None
     if review:
         code=review['identity']['product']
@@ -22,6 +25,9 @@ def export(directory,name,result,*,files=None,product=None):
     out=Path(directory)
     out.mkdir(parents=True,exist_ok=True)
     (out/'AUTORUN.EXE').write_bytes(exe)
+    if files:
+        (out/product).mkdir(exist_ok=True)
+        for key,data in files.items():(out/product/key).write_bytes(data)
     (out/'layout.json').write_text(json.dumps(layout,indent=2))
     (out/(name.lower()+'.s')).write_text(asm)
     (out/(name+'-SD.zip')).write_bytes(sd)
@@ -33,12 +39,14 @@ def export(directory,name,result,*,files=None,product=None):
         (out/'gcr-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     return exe
 
-def create(directory,*,shared=False,template="basic"):
+def create(directory,*,shared=False,template="basic",product=None):
     """Create a new source folder without overwriting an existing project."""
     titles=dict(basic='FirstScene',racing='RidgeRun',fps='SignalYard',
                 tactical='Cold Relay',derby='Iron Oval')
     if template not in titles:
         raise ValueError("Unknown starter template")
+    if product is not None and not re.fullmatch("GZGA[0-9]{6}",product):
+        raise ValueError("Expected GZGA plus six digits")
     templates = Path(__file__).parent / "templates"
     source = TEMPLATE if template == "basic" else (templates / (template+".py")).read_text()
     root=Path(directory)
@@ -50,7 +58,11 @@ def create(directory,*,shared=False,template="basic"):
             if src.is_file() and src.suffix in ('.py','.json') and not src.name.startswith('test_'):
                 shutil.copyfile(src,dest/src.name)
         shutil.copytree(templates, dest / 'templates', ignore=shutil.ignore_patterns('__pycache__'))
-    (root/'gcr.json').write_text(json.dumps(gcr.defaults(titles[template]),indent=2)+'\n')
+    profile=gcr.defaults(titles[template])
+    if template in ('tactical','derby'):
+        profile['product']={'tactical':'GZGA200070','derby':'GZGA200071'}[template]
+    if product:profile['product']=product
+    (root/'gcr.json').write_text(json.dumps(profile,indent=2)+'\n')
     (root/'main.py').write_text(source,encoding='utf-8')
     (root/'requirements.txt').write_text('numpy>=2.0\nscipy>=1.13\nPillow>=10\n')
 

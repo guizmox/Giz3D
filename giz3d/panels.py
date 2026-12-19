@@ -2,6 +2,7 @@
 128 x 128 alpha atlas, 14-pixel cells. One indexed batch per string.
 The renderer is independent of play geometry, language and menu policies.
 """
+from giz3d.hog import asset
 import struct
 from .ce_image import words
 
@@ -14,7 +15,7 @@ class Panels:
   face=ImageFont.truetype(font,12)
   for n in range(32,127):
    draw.text(((n%16)*8+4,(n//16-2)*16+12),chr(n),255,font=face,anchor='ms')
-  self.pixels=img.add(atlas.tobytes())
+  self.pixels=asset(img,'font.raw',atlas.tobytes())
   self.scratch=img.add(bytes(38*64))
   self.indices=img.add(b''.join(struct.pack('<6H',k,k+1,k+2,k+2,k+1,k+3) for k in range(0,38*4,4)))
   self.link=img.add(bytes(4))
@@ -46,6 +47,22 @@ class Panels:
   c('glDisable',3553);c('glDisableClientState',0x8078)
   c('glVertexPointer',2,5122,4,self.i.add(struct.pack('<8h',x,y,x+w,y,x,y+h,x+w,y+h)))
   c('glDrawArrays',5,0,4)
+  c('glEnable',3553);c('glEnableClientState',0x8078)
+ def rectangles(self,items):
+  """Batch fixed, independently coloured HUD rectangles in one indexed draw."""
+  if not 1<=len(items)<=38:raise ValueError('Use 1..38 rectangles')
+  data=bytearray()
+  for x,y,w,h,rgba in items:
+   for u,v in ((x,y),(x+w,y),(x,y+h),(x+w,y+h)):
+    data.extend(struct.pack('<hh4B',u,v,*rgba[:3],rgba[3] if len(rgba)==4 else 255))
+  addr=self.i.add(data)
+  c=self.i.call
+  c('glDisable',3553);c('glDisableClientState',0x8078)
+  c('glEnableClientState',0x8076)
+  c('glVertexPointer',2,5122,8,addr)
+  c('glColorPointer',4,5121,8,addr+4)
+  c('glDrawElements',4,len(items)*6,5123,self.indices)
+  c('glDisableClientState',0x8076)
   c('glEnable',3553);c('glEnableClientState',0x8078)
  def string(self,text):
   if not 0<len(text)<=38 or not all(32<=ord(c)<127 for c in text):raise ValueError(text)
@@ -114,7 +131,7 @@ class ProportionalPanels(Panels):
     layer=Image.new('RGBA',mask.size,color);layer.putalpha(mask)
     atlas.alpha_composite(layer,(x+delta,y+delta))
    x+=w
-  self.pixels=img.add(rgba4444(atlas))
+  self.pixels=asset(img,'font.rgba',rgba4444(atlas))
   self.scratch=img.add(bytes(38*64))
   self.indices=img.add(b''.join(struct.pack('<6H',k,k+1,k+2,k+2,k+1,k+3) for k in range(0,38*4,4)))
   self.cache={}

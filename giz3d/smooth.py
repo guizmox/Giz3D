@@ -12,8 +12,24 @@ def segment(duration,start,sample):
  assert np.abs(q).max()<2**31 and abs(np.diff(q,axis=0)).max()<2**31
  raw=q.astype('<i4').tobytes()
  return struct.pack('<II',start+duration,len(raw)+8)+raw
-def emit_camera(tmp,track_offset,output_offset):
- return f""" ldr r2,[r8,#{track_offset}]
+def emit_camera(tmp,track_offset,output_offset,*,duration_ms=None):
+ """Read signed elapsed milliseconds in r3. A track has no terminal record.
+
+ Supply its final absolute cut time as duration_ms to hold the first or
+ last valid pose outside the track. Without this guard the caller must
+ supply 0 <= r3 < final cut and wrap or stop before reaching that cut.
+ """
+ guard=''
+ if duration_ms is not None:
+  if type(duration_ms) is not int or not 1<=duration_ms<2**31:
+   raise ValueError('expected a positive signed duration in milliseconds')
+  guard=f""" cmp r3,#0
+ movlt r3,#0
+ ldr r1, ={duration_ms-1}
+ cmp r3,r1
+ movgt r3,r1
+"""
+ return f"""{guard} ldr r2,[r8,#{track_offset}]
  mov r0,#0
 nextShot:
  ldr r1,[r2]

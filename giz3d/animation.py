@@ -9,6 +9,8 @@ import struct
 
 def skeleton(tracks,order=(0,1,2),*,skin=False):
     """Tracks contain parent, inverse bind, bind, Euler radians or local matrices, translations."""
+    if skin:
+        tracks=tuple(tracks)  # The inverse binds need a second pass.
     world=[]
     if sorted(order)!=[0,1,2]: raise ValueError('Euler axes')
     for parent,inv,bind,angles,translation in tracks:
@@ -103,13 +105,14 @@ def pose_bank(poses,scale):
 def scale_bank(vertices,pivot,factors):
     """Bake an anchored deformation in the units of the input fixed point XYZ."""
     if len(vertices)==0 or not len(factors):raise ValueError('empty scale bank')
-    samples=np.tile(vertices[:,:3],(len(factors),1,1))
-    pivot=np.asarray(pivot)
+    vertices=np.asarray(vertices,dtype=float)
+    samples=np.empty((len(factors),len(vertices),3),dtype='<i4')
+    pivot=np.asarray(pivot,dtype=float)
     for j,s in enumerate(factors):
         q=np.rint(pivot+(vertices[:,:3]-pivot)*s)
         if not np.isfinite(q).all() or np.any((q<-(1<<31))|(q>=(1<<31))):raise ValueError('scale range')
         samples[j]=q
-    return samples.astype('<i4').tobytes()
+    return samples.tobytes()
 
 
 def arm_interpolate(tracks,label,fraction_bits,*,source='r9',fraction_offset=20):

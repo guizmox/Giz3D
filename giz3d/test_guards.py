@@ -16,16 +16,16 @@ class GuardTests(unittest.TestCase):
                 x-=2**32
             history.append((x/65536,r(b+48)&255,r(b+120),r(team+20)))
         # Fire down the empty lane, then catch the first sentry crossing it.
-        run(bytes(binary),92,dt=50,files=report['card'],observe=observe,
-            inputs={32:[13],33:[-13],77:[13],78:[-13],89:[17],90:[-17]})
+        run(bytes(binary),115,dt=50,files=report['card'],observe=observe,
+            inputs={32:[13],33:[-13],103:[13],104:[-13],112:[17],113:[-17]})
         self.assertEqual(history[10][2],0)
         self.assertTrue(any(row[3] for row in history[11:16]))
         self.assertTrue(all(abs(x+2.2)<.01 and not dead and damage==1
-                            for x,dead,damage,_ in history[34:52]))
-        self.assertEqual(history[75][1],0)
-        self.assertEqual(history[78][1],1)
-        self.assertNotEqual(history[78][0],0)
-        self.assertEqual(history[78][0],history[87][0])
+                            for x,dead,damage,_ in history[65:85]))
+        self.assertEqual(history[102][1],0)
+        self.assertEqual(history[105][1],1)
+        self.assertNotEqual(history[105][0],0)
+        self.assertEqual(history[105][0],history[110][0])
         self.assertEqual(history[-1],history[0])
 
     def test_lane_validation(self):

@@ -41,12 +41,13 @@ def _pack(mesh):
     return ColorMesh.from_faces(xyz,mesh.colors,mesh.uv)
 
 
-def _map(boxes, triggers, actor, camera, size=512):
+def _map(boxes, triggers, actor, camera, size=512, *, coarse=False):
     if type(size)!=int or size not in (256,512):
         raise ValueError("Use a 256 or 512 cell grid")
-    extent = size*CELL/2
+    cell = CELL * (2 if coarse else 1)
+    extent = size*cell/2
     # The border stops both movement and rays in the XZ plane.
-    pos = (np.arange(size)+.5)*CELL-extent
+    pos = (np.arange(size)+.5)*cell-extent
     x,z = pos[None,:],pos[:,None]
     radius = actor.radius
     edge = extent-max(radius, .5)  # Guard the fastest 10 ms step before indexing.
@@ -60,7 +61,7 @@ def _map(boxes, triggers, actor, camera, size=512):
             raise ValueError("Collider bounds must be finite and ordered")
         for extra, flag in ((0,WALL),(radius,BLOCK)):
             # Every cell overlapping a solid rectangle is marked.
-            pad = extra+CELL/2
+            pad = extra+cell/2
             grid[(x>a-pad)&(x<c+pad)&(z>b-pad)&(z<d+pad)] |= flag
     for i,t in enumerate(triggers,1):
         if t.event not in ("enter","shoot"):
@@ -79,18 +80,39 @@ def _map(boxes, triggers, actor, camera, size=512):
             raise ValueError(f"Trigger {i} is blocked, outside the map or overlaps another trigger")
         grid[zone] |= i
     u,_,v = _triple(actor.position,"spawn")
-    col,row = (round(float(n)*ONE)//16384+size//2 for n in (u,v))
+    col,row = (round(float(n)*ONE)//(32768 if coarse else 16384)+size//2 for n in (u,v))
     if not (0<=row<size and 0<=col<size) or grid[row,col] & BLOCK:
         raise ValueError("Spawn is outside the map or inside an obstacle")
     return grid.tobytes()
 
 
+def _share_rows(data):
+    """Deduplicate identical 256-byte rows when the extra index pays for itself."""
+    if len(data)!=65536:
+        return data,False
+    ids={}
+    index=bytes(ids.setdefault(data[i:i+256],len(ids)) for i in range(0,len(data),256))
+    if len(ids)>=255:
+        return data,False
+    return index+b''.join(ids),True
+
+
 def _lookup(grid, x, z):
-    grid,size=grid
+    grid,size,*mode=grid
+    shift=15 if mode and mode[0] else 14
+    if len(mode)>1 and mode[1]:
+        return f""" mov r3,{z},asr #{shift}
+ add r3,r3,#128
+ ldr r2, ={grid}
+ ldrb r3,[r2,r3]
+ add r3,r2,r3,lsl #8
+ mov r2,{x},asr #{shift}
+ add r2,r2,#384
+ ldrb r3,[r3,r2]"""
     # r3 receives flags. Callers start inside the guarded map.
-    return f""" mov r2,{x},asr #14
+    return f""" mov r2,{x},asr #{shift}
  add r2,r2,#{size//2}
- mov r3,{z},asr #14
+ mov r3,{z},asr #{shift}
  add r3,r3,#{size//2}
  add r2,r2,r3,lsl #{size.bit_length()-1}
  ldr r3, ={grid}
@@ -154,6 +176,9 @@ gameTick:
  ldrb r1,[r9,#40]
  sub r0,r0,r1""")
     if vehicle and motion:
+        roll=getattr(image.contacts,'roll',None)
+        if roll:
+            e(f' ldr r3,[r8,#{roll.player}]\n cmp r3,#0\n movne r0,#0\n movne r2,#0')
         motion.engine(image,actor,speed)
     elif vehicle:
         accel = max(1, round(actor.acceleration * ONE / 10000))
@@ -210,6 +235,8 @@ gameLimit:
  mov r0,r3,asr #14
  mul r3,r2,r1
  mov r1,r3,asr #14""")
+    if not vehicle and motion:
+        motion.strafe(image)
     if vehicle and not motion:
         e(""" ldr r2,[r8,#12]
  cmp r2,#0
@@ -251,6 +278,9 @@ gameLimit:
         motion.wall(image,1,getattr(extension,'wall_contact',None))
     else:
         e(' movne r2,#0\n strne r2,[r8,#20]')
+    if getattr(image.contacts,'octagon',False):
+        image.contacts.clip_corner(image,player=True)
+        e(' ldr r0,[r8]')
     e(' ldr r1,[r8,#4]')
     if motion:
         if vehicle:
@@ -410,7 +440,9 @@ def compile_game(game,name,*,profile=None):
         raise ValueError("Each trigger owns a separate marker. Add only the trigger.")
     world=_pack(Mesh.combine(*statics))
     avatar=_pack(actor.mesh) if chase else None
-    grid=_map(boxes,triggers,actor,camera,game.grid_size)
+    # Wide arenas retain a 64 KiB map. Only vehicles use half-metre cells.
+    wide=isinstance(game.contacts,ArenaDrivers) and game.grid_size==256 and game.contacts.limit>=30
+    grid=_map(boxes,triggers,actor,camera,game.grid_size,coarse=wide)
     weapon=_pack(camera.view_model) if not chase and camera.view_model is not None else None
     markers=[_pack(t.marker.mesh if t.face_player else _mesh(t.marker)) for t in triggers]
     extension=game.extension
@@ -430,6 +462,10 @@ def compile_game(game,name,*,profile=None):
         if len(start)>252 or len(start)%4:
             raise ValueError('Extension state must be word aligned and at most 140 bytes')
     if motion:
+        if isinstance(motion,WalkMotion) and motion.aim_offset is not None:
+            off=motion.aim_offset
+            if type(off)!=int or off%4 or not 112<=off<len(start):
+                raise ValueError('Aim blend requires an aligned extension word')
         motion.b=len(start)
         start.extend(bytes(motion.size))
     if game.contacts is not None:
@@ -437,12 +473,14 @@ def compile_game(game,name,*,profile=None):
             raise ValueError("Vehicle contacts require DriveMotion")
         contact_base=len(start)
         if isinstance(game.contacts,ArenaDrivers):
-            game.contacts.prepare(start,game.grid_size,grade)
+            game.contacts.prepare(start,512 if wide else game.grid_size,grade)
         else:
             start.extend(bytes(_Contacts.size))
     guards=None
     if game.guards is not None:
         grid,guards=game.guards.prepare(start,grid,game.grid_size,triggers)
+    packed=False
+    if wide: grid,packed=_share_rows(grid)
     magazine=None
     if game.magazine is not None:
         if not isinstance(game.magazine,Magazine) or not any(t.event=='shoot' for t in triggers):
@@ -460,17 +498,26 @@ def compile_game(game,name,*,profile=None):
         if guards:
             guards.bind(image)
             meta['guards']=dict(offset=guards.base,stride=32,count=len(triggers))
+            if guards.graphs:
+                meta['guards']['navigation']=guards.nav
         image.motion=motion
         image.contacts=None
         if game.contacts is not None:
             image.contacts=game.contacts.bind(image,contact_base)
             if isinstance(game.contacts,ArenaDrivers):
                 meta['drivers']=dict(offset=image.contacts.first,stride=image.contacts.stride,count=image.contacts.count)
+                if image.contacts.corners:meta['drivers']['corners']=image.contacts.corners
+            if getattr(image.contacts,'roll',None):
+                meta['drivers']['roll']=image.contacts.roll.slots
             meta['contacts']={k:getattr(image.contacts,k) for k in
                               ('clock','timer','index','strength','point','kick')}
         if motion:
             meta['motion']=dict(type=type(motion).__name__,offset=motion.b)
             motion.begin(image)
+            if isinstance(motion,WalkMotion) and motion.stance_keys:
+                meta['motion']['stance']=motion.stance
+                meta['motion']['stance_keys']=motion.stance_keys
+                meta['motion']['strafe_keys']=motion.strafe_keys
         if extension:
             extension.setup(image,call)
         if game.atlas:
@@ -486,7 +533,7 @@ def compile_game(game,name,*,profile=None):
             if extension: extension.grade_table=meta['grade']
             if motion: motion.grade_table=meta['grade']
         if extension: extension.state=state
-        return dict(state=state,initial=image.add(start),grid=(asset(image,'collision.map',grid),game.grid_size))
+        return dict(state=state,initial=image.add(start),grid=(asset(image,'collision.map',grid),game.grid_size)+((True,packed) if wide else ()))
 
     def keys(held,ctx):
         ctx['held']=held
@@ -510,7 +557,19 @@ def compile_game(game,name,*,profile=None):
         if motion and not chase:
             motion.bank(image,call)
         if chase:
-            call('glRotatex',round(camera.pitch*ONE),ONE,0,0)
+            if motion and motion.camera_transfer:
+                # The sprung nose rises under power and dives under braking.
+                # Reuse the view rotation, with a bounded fraction of pitch.
+                image.emit(f""" ldr r0,[r8,#{motion.b+16}]
+ cmp r0,#262144
+ movgt r0,#262144
+ cmn r0,#262144
+ ldrlt r0, =-262144
+ ldr r1, ={round(camera.pitch*ONE)}
+ sub r0,r1,r0,asr #2""")
+                call('glRotatex','r0',ONE,0,0)
+            else:
+                call('glRotatex',round(camera.pitch*ONE),ONE,0,0)
         elif extension and hasattr(extension,'look'):
             extension.look(image,call)
         call('glTranslatex',0,-round(camera.height*SCALE*ONE),
@@ -542,6 +601,8 @@ def compile_game(game,name,*,profile=None):
             image.emit(' rsb r0,r9,#0')
             call('glRotatex','r0',0,ONE,0)
             if motion:
+                roll=getattr(image.contacts,'roll',None)
+                if roll: roll.transform(image,call,-1)
                 motion.running_gear(image,call,_pack,game.atlas)
                 motion.chassis(image,call)
             if hasattr(extension,'draw_body'):

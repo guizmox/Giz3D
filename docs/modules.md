@@ -9,6 +9,8 @@ Each link opens the Python source. The unit tests at the end illustrate expected
 | [game](../giz3d/game.py) | [Game API](high-level.md), OBJ import and scene definitions. |
 | [game_arm](../giz3d/game_arm.py) | ARM simulation, collision map, controls, events and HUD. |
 | [game_visibility](../giz3d/game_visibility.py) | Static geometry grouping and horizontal visibility. |
+| [navigation](../giz3d/navigation.py) | [Local visibility graphs and ARM search](guards.md) |
+| [rollover](../giz3d/rollover.py) | [Vehicle roll, landing and roof strikes](drivers.md) |
 | [drivers](../giz3d/drivers.py) | [Arena pursuit and vehicle pair contacts](drivers.md) |
 | [deform](../giz3d/deform.py) | [Independent staged damage per mesh](deform.md) |
 | [guards](../giz3d/guards.py) | [Perception, cover and movement](guards.md) |

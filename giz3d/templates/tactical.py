@@ -4,14 +4,16 @@ import struct
 import math
 from giz3d import Game, Character, FirstPersonCamera, BoxCollider, Object3D, Trigger
 from giz3d.game_arm import _pack, ONE
+from giz3d.navigation import PatrolGraph
 from giz3d import GuardAI, Magazine
 from giz3d.templates.workshop import Model, Mission, build, atlas, light, horizon, ground
 from giz3d.templates.score import compose
 from giz3d.grade import Grade
 from giz3d.burst import Burst
-from giz3d.motion import WalkMotion
+from giz3d.motion import WalkMotion, Spring
+from giz3d.wince import GizKeys
 
-grade=Grade([(-32,1.6),(-16,1.6),(-10,0),(7,0),(14,1.6),(32,1.6)])
+grade=Grade([(-32,1.6),(-16,1.6),(-10,0),(10,0),(16,1.6),(32,1.6)])
 
 amber=(219,154,83)
 blue=(122,163,193)
@@ -58,6 +60,7 @@ def rifle():
 
 
 legs={}
+boots={}
 weapons={}
 
 def infantry(low):
@@ -69,16 +72,22 @@ def infantry(low):
     h=.18 if low else 0
     # Elbows forward, knees flexed, staggered stance and shoulder-mounted carbine.
     for s in (-1,1):
-        x=.206*s
-        knee=(x,.51-h*.52,.24 if s==1 else -.07)
-        ankle=(s*.258,.12,.17*s-.11)
+        x=.158*s
+        knee=(x,.51-h*.52,.15 if s==1 else .08)
+        ankle=(s*.182,.12,.076*s-.045)
         leg=Model()
         leg.tube((s*.106,.91-h,0),knee,.128,.097,uniform,7,5,False)
-        leg.tube(knee,ankle,.11,.08,uniform,7,5,False)
-        leg.tube(ankle,(ankle[0],.075,ankle[2]+.18),.097,.083,(58,52,43),None,5)
+        shin=Model()
+        shin.tube(knee,ankle,.11,.08,uniform,7,5,False)
+        shin.tube(ankle,(ankle[0],.075,ankle[2]+.18),.097,.083,(58,52,43),None,5)
         ky=knee[1]
-        leg.quad((x-.083,ky-.09,knee[2]+.096),(x+.083,ky-.09,knee[2]+.096),
+        shin.quad((x-.083,ky-.09,knee[2]+.096),(x+.083,ky-.09,knee[2]+.096),
                  (x+.072,ky+.083,knee[2]+.113),(x-.072,ky+.083,knee[2]+.113),(66,67,55))
+        part=shin.mesh()
+        part.triangles-=knee
+        part.triangles*=(.97,1.034,.96)
+        pivot=(x*.97,(ky-.91+h)*1.034,knee[2]*.96)
+        boots[low,s]=(_pack(part),tuple(round(v*64*ONE) for v in pivot))
         part=leg.mesh()
         part.triangles*=(.97,1.034,.96)
         part.triangles[:,:,1]-=(.91-h)*1.034
@@ -96,6 +105,10 @@ def infantry(low):
     t((0,1.625-h,.147),(0,1.798-h,.151),.174,.116,kit,7,8)
     t((0,1.62-h,.157),(0,1.673-h,.157),.18,.168,(80,84,66),None,7,False)
     m.box(0,1.589-h,.262,.211,.065,.047,(36,33,28))
+    # Goggles, cloth face covering and a helmet rim visible at close range.
+    m.quad((-.106,1.543-h,.286),(.106,1.543-h,.286),(.078,1.613-h,.291),(-.078,1.613-h,.291),(31,38,38))
+    m.quad((-.091,1.457-h,.252),(.091,1.457-h,.252),(.114,1.55-h,.288),(-.114,1.55-h,.288),(115,114,97),7)
+    m.quad((-.106,1.612-h,.296),(.106,1.612-h,.296),(.082,1.638-h,.301),(-.082,1.638-h,.301),(119,139,145))
     weapon.box(-.101,1.41-h,.383,.092,.128,.64,(145,153,167),tile=6)
     weapon.tube((-.1,1.432-h,.64),(-.1,1.432-h,.96),.036,.028,(37,39,39),None,5)
     weapon.box(-.101,1.30-h,.393,.073,.154,.103,(40,44,40))
@@ -186,8 +199,9 @@ def depot(game):
 
     for x,z in [(-3.85,9),(5,7),(-6,-9),(2,-13),(-13,5),(13,-5)]:
         wall(x,z,2.1,2,2.15,(198,192,185),3)
-    wall(-2.28,12,1.78,1.6,1.74,(213,203,182),3)
-    b(-2.38,2.42,12,1.52,1.45,1.44,(173,173,165),tile=3)
+    wall(-1.65,8.35,1.22,1.03,1.85,(158,137,112),3)
+    wall(-1.85,12,1.78,1.6,1.74,(213,203,182),3)
+    b(-1.95,2.42,12,1.52,1.45,1.44,(173,173,165),tile=3)
     # Extend solid crate and container bases through the pavement at grade breaks.
     for part in m.parts:
         pts=part.triangles
@@ -204,7 +218,7 @@ def depot(game):
 
 class Raid(Mission):
     guard_bounds=True
-    initial=bytes(132)
+    initial=bytes(136)
     title='GUARDS' 
     goal=6
     win='  RELAY SECURED'
@@ -213,10 +227,26 @@ class Raid(Mission):
 
     def setup(self,image,call):
         super().setup(image,call)
-        self.stride=asset(image,'footwork.bin',b''.join(struct.pack('<i',round(ONE*9*math.sin(math.tau*j/32))) for j in range(32)))
+        # Each sample is a 32-byte pose. The two legs alternate support
+        # and recovery. Blend all joint amplitudes by the same speed ramp.
+        gait=bytearray()
+        for level in range(9):
+            for j in range(32):
+                t=math.tau*j/32
+                w=level/8
+                hip=24*math.sin(t)*w
+                left=34*max(0,math.cos(t-.28))**2*w
+                right=34*max(0,-math.cos(t-.28))**2*w
+                drop=-.045*math.sin(t)**2*w
+                values=(hip,-hip,left,right,drop*64,3.8*math.sin(t+.5)*w,
+                        -4.5*w+1.6*math.cos(2*t)*w,1.8*math.cos(t)*w)
+                gait.extend(struct.pack('<8i',*(round(v*ONE) for v in values)))
+        self.stride=asset(image,'footwork.bin',gait)
+        self.breath=asset(image,'breath.bin',b''.join(
+            struct.pack('<i',round(ONE*.77*math.sin(math.tau*j/64))) for j in range(64)))
         self.chips=Burst(image,seed=5,count=10,frames=5,
                          colors=[(213,190,143),(122,109,91),(188,158,109)],
-                         speed=1.65,up=(.75,2.1),width=.028,length=.017)
+                         speed=1.42,up=(.68,1.9),width=.014,length=.009)
         self.spray=Burst(image,seed=59,count=18,frames=7,colors=[(141,19,16),(193,36,25),(112,12,8)],
                          speed=3.45,up=(-.45,2.8),width=.041,length=.031)
         # One shared rotation curve for all guards. A small lift keeps the torso above ground.
@@ -225,7 +255,7 @@ class Raid(Mission):
 
 
     def marker_pose(self,image,call,i,trigger):
-        # Capture heading once. The downed guard no longer turns towards the player.
+        # Keep the last displayed heading as the body falls.
         off=160+i*8
         e=image.emit
         e(f""" ldrb r1,[r8,#{48+i}]
@@ -236,7 +266,7 @@ class Raid(Mission):
  ldr r2,[r8,#112]
  moveq r1,r2
  streq r1,[r8,#{off}]
- streq r0,[r8,#{off+4}]
+ @ Retain the last visible facing through the hit.
  sub r10,r2,r1""")
         slope=grade.slope(trigger.marker.position[2])
         if slope:
@@ -264,36 +294,84 @@ class Raid(Mission):
         # Roll onto one shoulder late in the fall so the rifle settles sideways.
         e(' ldr r0,[r9]\n add r0,r0,#3145728\n cmp r0,#0\n movgt r0,#0\n mov r0,r0,lsl #1')
         call('glRotatex','r0',0,ONE,0)
-        e(f' b poseDone{i}\nupright{i}:')
+        # Follow the current leg of the route, then reacquire the last sighting.
+        # Cache yaw in the death record until the first hit freezes the pose.
+        pos=image.guards.base+32*i
+        nav=image.guards.nav+32*i
+        e(f""" b fallenPose{i}
+upright{i}:
+ ldr r1,[r8,#{pos}]
+ ldr r2,[r8,#{pos+4}]
+ cmp r1,r2
+ beq faceTarget{i}
+ ldr r0,[r8,#{nav+16}]
+faceTarget{i}:
+ ldr r2,[r8,#{off+4}]
+ sub r1,r0,r2
+ cmp r1,#11796480
+ subgt r1,r1,#23592960
+ cmn r1,#11796480
+ addlt r1,r1,#23592960
+ @ Bound a turn to 18 degrees per rendered frame at 20 Hz.
+ cmp r1,#2359296
+ movgt r1,#2359296
+ cmn r1,#2359296
+ ldrlt r1, =-2359296
+ add r0,r2,r1,asr #1
+ cmp r0,#0
+ addlt r0,r0,#23592960
+ cmp r0,#23592960
+ subge r0,r0,#23592960
+ str r0,[r8,#{off+4}]""")
         call('glRotatex','r0',0,ONE,0)
-        e(f'poseDone{i}:')
+        # R9 points at the pose through the mesh draws (callee-saved).
+        e(f""" ldr r9, ={self.stride}
+ ldr r0,[r8,#{nav+8}]
+ cmp r0,#0
+ beq breathe{i}
+ ldr r0,[r8,#{pos+8}]
+ cmp r0,#8
+ movgt r0,#8
+ add r9,r9,r0,lsl #10
+ ldr r0,[r8,#{pos+16}]
+ and r0,r0,#31
+ add r9,r9,r0,lsl #5
+ ldr r1,[r9,#16]
+ ldr r10,[r9,#20]
+ b shiftWeight{i}
+breathe{i}:
+ ldr r0,[r8,#112]
+ mov r0,r0,lsr #2
+ add r0,r0,#{i*11}
+ and r0,r0,#63
+ ldr r1, ={self.breath}
+ ldr r10,[r1,r0,lsl #2]
+ mov r1,r10,asr #1
+shiftWeight{i}:""")
+        call('glTranslatex',0,'r1',0)
+        # Weight shifts over the planted boot. Tilt the upper body about
+        # the pelvis, including the weapon, independently of both legs.
+        call('glPushMatrix')
+        waist=round((.73 if trigger.marker.position[0]<0 else .91)*1.034*64*ONE)
+        call('glTranslatex',0,waist,0)
+        e(' ldr r0,[r9,#28]\n add r0,r0,r10,asr #1')
+        call('glRotatex','r0',0,0,ONE)
+        e(' ldr r0,[r9,#24]\n rsb r0,r0,#0')
+        call('glRotatex','r0',ONE,0,0)
+        call('glTranslatex',0,-waist,0)
+        e(f""" b poseDone{i}
+fallenPose{i}:
+ mov r10,#0""")
+        call('glPushMatrix')
+        e(f""" ldr r9, ={self.stride}
+poseDone{i}:""")
 
     def guard_parts(self,image,call,i,trigger):
         off=image.guards.base+32*i
         low=trigger.marker.position[0]<0
         e=image.emit
-        e(f""" mov r9,#0
- ldrb r0,[r8,#{48+i}]
- cmp r0,#0
- bne idleLeg{i}
- ldr r0,[r8,#{off}]
- ldr r1,[r8,#{off+4}]
- cmp r0,r1
- beq idleLeg{i}
- ldr r0,[r8,#{off+16}]
- and r0,r0,#31
- ldr r1, ={self.stride}
- ldr r9,[r1,r0,lsl #2]
-idleLeg{i}:""")
-        call('glPushMatrix')
-        call('glTranslatex',0,round((.73 if low else .91)*1.034*64*ONE),0)
-        for side in (-1,1):
-            call('glPushMatrix')
-            call('glRotatex','r9',0,0,ONE*side)
-            legs[low,side].draw(image,call)
-            call('glPopMatrix')
-        call('glPopMatrix')
         call('glTranslatex',0,round((1.23 if low else 1.41)*1.034*64*ONE),0)
+        call('glRotatex','r10',0,ONE,0)
         e(f' ldr r0,[r8,#{212+4*i}]')
         call('glRotatex','r0',ONE,0,0)
         weapons[low].draw(image,call)
@@ -310,6 +388,23 @@ idleLeg{i}:""")
         atlas.begin(call)
         e(f'endFlash{i}:')
 
+        call('glPopMatrix')
+        call('glPushMatrix')
+        call('glTranslatex',0,round((.73 if low else .91)*1.034*64*ONE),0)
+        for side in (-1,1):
+            call('glPushMatrix')
+            e(f' ldr r0,[r9,#{0 if side==-1 else 4}]')
+            call('glRotatex','r0',ONE,0,0)
+            legs[low,side].draw(image,call)
+            boot,pivot=boots[low,side]
+            call('glTranslatex',*pivot)
+            # Fold the recovering shin under the thigh on the forward swing.
+            e(f' ldr r0,[r9,#{8 if side==-1 else 12}]')
+            call('glRotatex','r0',ONE,0,0)
+            boot.draw(image,call)
+            call('glPopMatrix')
+        call('glPopMatrix')
+
     def look(self,image,call):
         # Gently look into the yard from a raised walkway.
         image.emit(f''' ldr r0,[r8,#4]
@@ -323,6 +418,14 @@ idleLeg{i}:""")
     def tick(self,image,grid,triggers):
         e=image.emit
         self.clock(image)
+        # Opposite shoulders cancel lateral input and raise the sights.
+        e(f"""{image.motion.button('r0',0)}
+{image.motion.button('r1',1)}
+ and r0,r0,r1
+ ldr r1,[r8,#244]
+ rsb r0,r1,r0,lsl #16
+ add r1,r1,r0,asr #3
+ str r1,[r8,#244]""")
         # One shared shadow draw. Each lane stays on a constant ground profile.
         self.prints=bytearray()
         self.slots=[]
@@ -426,6 +529,7 @@ raidDone:""")
         light.draw(image,call,self.lights)
         light.draw(image,call,self.prints,shadow=True,follow=self.slots)
         e(' ldr r0,[r8,#132]\n cmp r0,#0\n beq noChips')
+        Burst.reject_near(image,136,152,1.18,'noChips')
         call('glPushMatrix')
         e(' ldr r0,[r8,#136]\n ldr r1,[r8,#156]\n ldr r2,[r8,#152]')
         call('glTranslatex','r0','r1','r2')
@@ -448,6 +552,22 @@ raidDone:""")
         e('noKill:')
 
     def view(self,image,call):
+        # Use the same transform for the front sight and the muzzle flash.
+        breath=asset(image,'breath.bin',b''.join(struct.pack('<i',round(ONE*1.65*math.sin(math.tau*j/64))) for j in range(64)))
+        image.emit(f""" ldr r3,[r8,#244]
+ mov r0,#85
+ mul r1,r0,r3
+ rsb r0,r1,#0
+ mov r2,#25
+ mul r1,r2,r3
+ ldr r2,[r8,#112]
+ mov r2,r2,lsr #2
+ and r2,r2,#63
+ ldr r12, ={breath}
+ ldr r2,[r12,r2,lsl #2]
+ add r1,r1,r2
+ mov r2,r3,lsl #5""")
+        call('glTranslatex','r0','r1','r2')
         # A squared parabola eases the rifle down and back up while reloading.
         mag=image.magazine
         image.emit(f""" ldr r0,[r8,#{mag.base}]
@@ -494,11 +614,18 @@ raidDone:""")
         e('noDamage:')
 
 
-lanes=GuardAI(((-2.2,.95),(-5.1,-9.6),(6.6,10.8),(-15.8,-9.6),(14.6,9.7),(2.6,-4.1)),
-              slopes=(0,.5,.5,-.5,-.375,.25), pressure=(0,70,45,75,25,55),cooldown=51)
-game=Game(guards=lanes,magazine=Magazine(),product='GZGA200070',hog='RELAY.HOG',motion=WalkMotion(),grid_size=256,atlas=atlas,grade=grade,background=(31,52,79),sound=compose(),extension=Raid())
+lanes=GuardAI(((-2.2,1.86),(-5.5,-9.2),(6.6,10.8),(-15.8,-9.6),(14.6,9.7),(2.6,-4.1)),
+              graphs=(PatrolGraph(((.25,7.03),(-.32,6.23)),4.1),
+                      PatrolGraph(((-7.4,3.35),),3.7),
+                      PatrolGraph(((9.2,4.7),),3.35),
+                      PatrolGraph(((-12.2,-4.05),(-14.55,-4.62)),4.1),
+                      PatrolGraph(((10.7,-5.7),),3.3),
+                      PatrolGraph(((0,-16.3),),4.8)),
+              folded=True, speed=3.21, slopes=(-1.5,-1.45,.81,1.14,.39,.42), pressure=(0,70,45,75,25,55),cooldown=51)
+game=Game(guards=lanes,magazine=Magazine(),product='GZGA200070',hog='RELAY.HOG',motion=WalkMotion(aim_offset=244,strafe_keys=(GizKeys.LEFT_SHOULDER,GizKeys.RIGHT_SHOULDER),
+                   stance_keys=(GizKeys.FORWARD,GizKeys.REWIND),stride=3.12,turn_smoothing=4,walk_smoothing=3,arms=Spring(7,830,115),head_bob=.13,acceleration=13.6,braking=17),grid_size=256,atlas=atlas,grade=grade,background=(31,52,79),sound=compose(),extension=Raid())
 game.extension.lights=depot(game)
-player=Character(position=(0,0,16),speed=4.8,turn_rate=85)
+player=Character(position=(0,0,16),speed=5.45,turn_rate=116)
 game.add(player,FirstPersonCamera(player,height=1.62,view_model=rifle(),zoom=1.15))
 for x,z in [(0,10),(-7,5.5),(8,3),(-12,-7),(12,-8),(0,-18)]:
     game.add(Trigger(Object3D(infantry(x<0),(x,grade.height(z),z)),.43,'shoot',face_player=True))

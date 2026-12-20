@@ -30,6 +30,7 @@ from .motion import DriveMotion, WalkMotion, Spring
 from .grade import Grade
 from .contacts import PathContacts
 from .guards import GuardAI
+from .navigation import PatrolGraph
 from .drivers import ArenaDrivers
 
 from .magazine import Magazine

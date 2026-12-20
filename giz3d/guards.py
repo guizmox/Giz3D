@@ -1,6 +1,7 @@
 """Small fixed-step sentries with authored lines of movement and live sight tests."""
 from dataclasses import dataclass
 import struct
+from .navigation import travel
 import numpy as np
 from .hog import asset
 
@@ -16,8 +17,15 @@ class GuardAI:
     slopes: tuple=()  # dz / dx in the ground plane
     pressure: tuple=()  # percentage chance of a follow-up before disengaging
 
+    folded: bool=False  # Turn at the firing point into a second approach
+
+    graphs: tuple=()
+
     def prepare(self,start,grid,size,triggers):
         n=len(triggers)
+        graphs=[]
+        if self.graphs and len(self.graphs)!=n:
+            raise ValueError("Provide one graph per guard")
         slopes=self.slopes or (0,)*n
         pressure=self.pressure or (35,)*n
         if not (1<=len(self.lanes)==n<=8 and len(slopes)==len(pressure)==n and
@@ -33,21 +41,35 @@ class GuardAI:
             x,_,z=t.marker.position
             if (t.event!='shoot' or not t.face_player or not .25<=t.radius<=1
                 or not all(abs(v)<size/8-1 for v in (x,z,cover,exit_x))
-                or not abs(slopes[i])<=1 or not 0<=pressure[i]<=100):
+                or not abs(slopes[i])<=(2 if self.folded else 1) or not 0<=pressure[i]<=100):
                 raise ValueError('Expected guard markers inside map, |slope| <= 1 and pressure 0..100')
             dz=round(slopes[i]*256)/256
             lo,hi=min(x,cover,exit_x),max(x,cover,exit_x)
-            a,b=sorted((z+(lo-x)*dz,z+(hi-x)*dz))
+            def depth(u):
+                return z+(abs(u-x) if self.folded else u-x)*dz
+            ends=(depth(lo),z,depth(hi))
+            a,b=min(ends),max(ends)
             if max(abs(a),abs(b))>=size/8-1:
                 raise ValueError('Guard path leaves the map')
             # Test the full line segment inside each cell column, including
             # diagonal crossings that miss a column-centre probe.
-            z1=z+(np.maximum(coord-.125,lo)-x)*dz
-            z2=z+(np.minimum(coord+.125,hi)-x)*dz
+            z1=depth(np.maximum(coord-.125,lo))
+            z2=depth(np.minimum(coord+.125,hi))
+            # The turning point may fall inside a column.
+            low,high=np.minimum(z1,z2),np.maximum(z1,z2)
+            here=abs(coord-x)<=.125
+            low[here]=np.minimum(low[here],z)
+            high[here]=np.maximum(high[here],z)
             crossed=(coord-.125<=hi)&(coord+.125>lo)
-            crossed=crossed&(coord[:,None]-.125<=np.maximum(z1,z2))
-            crossed&=coord[:,None]+.125>np.minimum(z1,z2)
-            if np.any(cells[crossed]&128):
+            crossed=crossed&(coord[:,None]-.125<=high)
+            crossed&=coord[:,None]+.125>low
+            if self.graphs:
+                graph,xy=self.graphs[i].bake(((x,z),(cover,depth(cover)),(exit_x,depth(exit_x))),
+                    cells,self.speed*(.9+pressure[i]*.002))
+                graphs.append(graph)
+                lo,a=xy.min(axis=0)
+                hi,b=xy.max(axis=0)
+            elif np.any(cells[crossed]&128):
                 raise ValueError(f'Guard lane {i} intersects a solid')
             # Broad phase for bullets, close misses and player contact.
             zone=(coord[:,None]>=a-1.125)&(coord[:,None]<=b+1.125)
@@ -68,7 +90,12 @@ class GuardAI:
                                      round(z*ONE),round(dz*256),round(speed*ONE/50),profile))
         start.extend(memory)
         start.extend(struct.pack('<4I',0,0,0,0xb7e54cf1))
-        return cells.tobytes(),_Team(self,base,table)
+        for i in range(len(graphs)):
+            start.extend(struct.pack('<20xI8x',48+i))
+        team=_Team(self,base,table)
+        team.graphs=graphs
+        team.nav=team.end+16
+        return cells.tobytes(),team
 
 
 class _Team:
@@ -81,7 +108,10 @@ class _Team:
         self.end=base+self.extra*2
 
     def bind(self,image):
-        self.data=asset(image,'lanes.bin',self.table)
+        table=bytearray(self.table)
+        for i,g in enumerate(self.graphs):
+            struct.pack_into('<I',table,32*i+24,asset(image,'route.bin',g))
+        self.data=asset(image,'lanes.bin',table)
 
     def block(self,axis):
         # Check only the actor tagged in the current cell. Preserve both axes.
@@ -140,6 +170,7 @@ guardClear{axis}:"""
         from .game_arm import _lookup
         e=image.emit
         b,h,a=self.base,self.end,self.extra
+        fold=" cmp r2,#0\n rsblt r2,r2,#0" if self.config.folded else ""
         # Integrate at 50 Hz, one decision slot every 80 ms.
         e(f""" ldr r0,[r8,#{h+8}]
  cmp r0,#0
@@ -162,7 +193,12 @@ guardStep:
  cmp r0,#0
  subgt r0,r0,#2
  strgt r0,[r9,#20]
- ldr r0,[r9]
+""")
+        nav=self.nav-b
+        if self.graphs:
+            e(travel(nav))
+        else:
+            e(f""" ldr r0,[r9]
  ldr r1,[r9,#4]
  subs r2,r1,r0
  beq guardRest
@@ -186,6 +222,7 @@ guardAdvance:
  sublt r0,r0,r3
  ldr r2,[lr]
  sub r2,r0,r2
+{fold}
  mov r2,r2,asr #4
  ldr r3,[lr,#20]
  mul r1,r2,r3
@@ -218,7 +255,8 @@ guardStride:
  and r2,r2,#31
  str r2,[r9,#16]
  b guardNext
-guardRest:
+""")
+        e(f"""guardRest:
  ldr r0,[r9,#12]
  cmp r0,#0
  subgt r0,r0,#2
@@ -248,7 +286,10 @@ guardNext:
  eor r2,r2,r2,lsr #17
  eor r2,r2,r2,lsl #5
  str r2,[r8,#{h+12}]
- ldr r2,[r9,#{a+8}]
+""")
+        if self.graphs:
+            e(f' ldr r2,[r9,#{nav+4}]\n cmp r2,#0\n bne guardDone')
+        e(f""" ldr r2,[r9,#{a+8}]
  cmp r2,#0
  movne r2,#0
  strne r2,[r9,#{a+8}]
@@ -346,8 +387,12 @@ guardCount:
  mul r3,r0,r0
  mla r0,r2,r2,r3
  cmp r0,#65536
- movgt r1,r1,lsr #1
- ldr r0,[r8,#{h+12}]
+ movgt r1,r1,lsr #1""")
+        if getattr(image.motion,'stance_keys',None):
+            e(f""" ldr r0,[r8,#{image.motion.stance+12}]
+ cmp r0,#28672
+ subgt r1,r1,r1,lsr #2""")
+        e(f""" ldr r0,[r8,#{h+12}]
  cmp r1,r0,lsr #24
  ble guardMiss""")
         if hasattr(extension,'on_guard_fire'):
@@ -425,6 +470,7 @@ guardCandidate:
  ldr r0,[r3,r2]
  ldr r1,[r3]
  sub r2,r0,r1
+{fold}
  mov r2,r2,asr #4
  ldr r1,[r3,#20]
  mul r12,r2,r1
@@ -484,8 +530,21 @@ guardMove:
  mov r2,r2,lsr #12
  and r2,r2,#62
  add r0,r0,r2
- str r1,[r9,#4]
- str r0,[r9,#12]
+ str r0,[r9,#12]""")
+        if self.graphs:
+            e(f""" ldr r2,[r9]
+ cmp r1,r2
+ beq guardDone
+ mov r0,#4
+ ldr r2,[r3]
+ cmp r1,r2
+ moveq r0,#1
+ ldr r2,[r3,#4]
+ cmp r1,r2
+ moveq r0,#2
+ str r0,[r9,#{nav+4}]""")
+        e(""" str r1,[r9,#4]""")
+        e(f"""
 guardDone:
  ldr r9, ={held}""")
         image.pool()

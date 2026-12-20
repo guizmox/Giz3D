@@ -59,13 +59,33 @@ class WalkMotion:
 
     def __init__(self,*,stride=3.2,turn_smoothing=3,walk_smoothing=3,
                  arms=Spring(4,1100,94),head_bob=.14,
-                 acceleration=13,braking=18):
+                 acceleration=13,braking=18,aim_offset=None,strafe_key=None,
+                 strafe_keys=None,stance_keys=None):
         if not 1<=stride<=5 or turn_smoothing not in range(1,6) or walk_smoothing not in range(1,6):
             raise ValueError("Expected 1..5 metre stride and smoothing shifts 1..5")
         if not isinstance(arms,Spring) or not 0<=head_bob<=1:
             raise ValueError("Use a Spring and a head bob factor in 0..1")
         if not (1<=acceleration<=50 and 1<=braking<=50):
             raise ValueError("Expected walking acceleration and braking in 1..50 m/s²")
+        if strafe_key is not None and strafe_keys is not None:
+            raise ValueError("Choose either a strafe modifier or independent buttons")
+        for keys in (strafe_keys,stance_keys):
+            if keys is not None and (len(keys)!=2 or keys[0]==keys[1] or
+                    any(type(k)!=int or not 1<=k<=255 for k in keys)):
+                raise ValueError("Expected two distinct virtual keys")
+        if strafe_keys and stance_keys and set(strafe_keys).intersection(stance_keys):
+            raise ValueError("Strafe and stance buttons must be distinct")
+        self.strafe_keys=strafe_keys
+        self.stance_keys=stance_keys
+        self.lateral=strafe_key is not None or strafe_keys is not None
+        if strafe_keys is not None:self.size+=12
+        if stance_keys is not None:self.size+=16
+        if strafe_key is not None:
+            if type(strafe_key)!=int or not 1<=strafe_key<=255:
+                raise ValueError('Expected a virtual key in 1..255')
+            self.size+=12
+        self.strafe_key=strafe_key
+        self.aim_offset=aim_offset
         self.accel=round(ONE*acceleration/10000)
         self.brake=round(ONE*braking/10000)
         self.arms=arms
@@ -75,12 +95,88 @@ class WalkMotion:
         self.walk=int(walk_smoothing)
 
     def begin(self,image):
+        # Escape is a physical shoulder button on Gizmondo. Reserve it
+        # only for projects that explicitly use it as a gameplay control.
+        image.right_shoulder=any(27 in pair for pair in (
+            self.strafe_keys or (),self.stance_keys or (),(self.strafe_key,)))
         # One stride per 3.2 m. Separate head and weapon amplitude.
         self.steps=asset(image,'stride.bin',b''.join(struct.pack('<ii',round(math.sin(a)*ONE*3.4),
             round(math.sin(2*a-.52)*ONE*2.35)) for a in (i*math.tau/64 for i in range(64))))
 
+    def button(self,reg,index):
+        k=(self.strafe_keys if index<2 else self.stance_keys)[index%2]
+        return f' ldrb {reg},[r9,#{k}]'
+
+    @property
+    def stance(self):
+        return self.b+self.size-16
+
+    def posture(self,e):
+        # Q16 metres relative to the local ground. A rising edge requests one
+        # jump. Subtract g*dt^2 at 100 Hz and clamp at ground contact.
+        b=self.stance
+        e(f""" {self.button('r0',2)}
+ ldr r3,[r8,#{b+8}]
+ str r0,[r8,#{b+8}]
+ sub r3,r0,r3
+ ldr r12,[r8,#{b}]
+ ldr lr,[r8,#{b+4}]
+ cmp r12,#0
+ bgt walkFlight
+ cmp r3,#1
+ bne walkGround
+ ldr lr, =2184
+walkFlight:
+ sub lr,lr,#64
+ adds r12,r12,lr
+ movle r12,#0
+ movle lr,#0
+ str r12,[r8,#{b}]
+ str lr,[r8,#{b+4}]
+walkGround:
+ {self.button('r0',3)}
+ cmp r12,#0
+ movgt r0,#0
+ cmp r0,#0
+ movne r0,#38912
+ subne r1,r1,r1,asr #1""")
+        follow(e,'r0',b+12,3)
+
     def controls(self,image):
         e,b=image.emit,self.b
+        if self.stance_keys:self.posture(e)
+        if self.strafe_keys:
+            e(f""" {self.button('r3',0)}
+ {self.button('r0',1)}
+ subs r0,r0,r3
+ mov r0,r0,lsl #11
+ subne r1,r1,r1,asr #2""")
+            if self.stance_keys:
+                e(f""" ldr r3,[r8,#{self.stance+12}]
+ cmp r3,#8192
+ movgt r0,r0,asr #1""")
+        if self.strafe_key is not None:
+            # Convert the turn request to a signed lateral velocity while held.
+            # Cap diagonal movement and preserve the release tail.
+            e(f""" ldrb r0,[r9,#{self.strafe_key}]
+ cmp r0,#0
+ movne r0,r2
+ movne r2,#0
+ cmp r0,#0
+ movgt r0,#2048
+ ldrlt r0, =-2048
+ subne r1,r1,r1,asr #2""")
+        if self.lateral:
+            follow(e,'r0',b+44,4)
+            self.arms.emit(e,b+48,b+52)
+        if self.aim_offset is not None:
+            offset=self.aim_offset
+            e(f""" ldr r0,[r8,#{offset}]
+ mov r0,r0,lsr #8
+ mul r3,r0,r2
+ sub r2,r2,r3,asr #9
+ mul r3,r0,r1
+ sub r1,r1,r3,asr #9""")
         # Keep inertia under steering but let a released pad settle promptly.
         e(f''' ldr r12,[r8,#{b}]
  cmp r2,#0
@@ -153,7 +249,24 @@ class WalkMotion:
  add r3,r3,r2,asr #2
  str r3,[r8,#16]""")
 
+    def strafe(self,image):
+        if not self.lateral: return
+        image.emit(f""" ldr r2,[r8,#{self.b+44}]
+ ldr r3,[r12,#4]
+ mul lr,r3,r2
+ sub r0,r0,lr,asr #14
+ ldr r3,[r12]
+ mul lr,r3,r2
+ add r1,r1,lr,asr #14""")
+
     def bank(self,image,call):
+        if self.lateral:
+            image.emit(f""" ldr r0,[r8,#{self.b+8}]
+ ldr r1,[r8,#{self.b+48}]
+ add r0,r0,r0,asr #1
+ add r0,r0,r1,lsl #6""")
+            call('glRotatex','r0',0,0,ONE)
+            return
         image.emit(f' ldr r0,[r8,#{self.b+8}]\n add r0,r0,r0,asr #1')
         call('glRotatex','r0',0,0,ONE)
 
@@ -178,6 +291,14 @@ class WalkMotion:
  mul r2,r0,r1
  mov r1,r2
  str r1,[r8,#{b+40}]""")
+        if self.stance_keys:
+            k=self.stance
+            image.emit(f""" ldr r0,[r8,#{k}]
+ ldr r2,[r8,#{k+12}]
+ cmp r0,#0
+ movgt r1,#0
+ sub r0,r2,r0
+ add r1,r1,r0,lsl #6""")
         call('glTranslatex',0,'r1',0)
 
     def hands(self,image,call):
@@ -193,6 +314,16 @@ class WalkMotion:
  ldr r2,[r8,#{b+24}]
  add r1,r1,r2
  add r2,r2,r2,asr #1""")
+        if self.lateral:
+            image.emit(f''' ldr r3,[r8,#{b+48}]
+ sub r0,r0,r3,lsl #8
+ ldr r3,[r8,#{b+8}]
+ sub r0,r0,r3,lsl #4
+ ldr r3,[r8,#{b+4}]
+ sub r2,r2,r3,lsl #7''')
+        if self.stance_keys:
+            image.emit(f""" ldr r3,[r8,#{self.stance+4}]
+ sub r1,r1,r3,lsl #7""")
         call('glTranslatex','r0','r1','r2')
         image.emit(f' ldr r0,[r8,#{b+8}]\n mov r0,r0,lsl #2')
         call('glRotatex','r0',0,0,ONE)
@@ -203,7 +334,20 @@ class DriveMotion:
     size=84
 
     def __init__(self,*,wheelbase=2.88,radius=.38,braking=10.5,coast=1.5,axle=None,shadow=None,
-                 mass=1450,body=None):
+                 mass=1450,body=None,yaw_lag=3,slip_lag=3,
+                 throttle_lag=3,brake_rise=0,pitch_gain=1,camera_lag=4,
+                 camera_transfer=False,roll_gain=1):
+        if not .25<=roll_gain<=3:
+            raise ValueError("Invalid chassis roll gain")
+        self.roll_gain=roll_gain
+        self.camera_transfer=camera_transfer
+        if type(brake_rise)!=int or not 0<=brake_rise<=40 or not .1<=pitch_gain<=2:
+            raise ValueError("Invalid brake rise or pitch gain")
+        self.camera_lag=camera_lag
+        self.throttle_lag,self.brake_rise,self.pitch_gain=throttle_lag,brake_rise,pitch_gain
+        if any(type(n)!=int or not 1<=n<=5 for n in (yaw_lag,slip_lag,throttle_lag,camera_lag)):
+            raise ValueError("Expected response shifts from 1 to 5")
+        self.yaw_lag,self.slip_lag=yaw_lag,slip_lag
         if not (.8<=wheelbase<=6 and .15<=radius<=1.2 and 1<=braking<=25 and .1<=coast<=8):
             raise ValueError('Invalid drive dimensions or deceleration')
         if not 400<=mass<=4000:
@@ -240,8 +384,10 @@ class DriveMotion:
  bgt driveLimit
  @ Throttle opens over several ticks and closes at once under braking.
  ldr r3,[r8,#{b+60}]
+ cmp r3,#0
+ movlt r3,#0
  rsb r12,r3,#256
- add r3,r3,r12,asr #3
+ add r3,r3,r12,asr #{self.throttle_lag}
  str r3,[r8,#{b+60}]
  ldr r12, ={accel}
  mul lr,r12,r3
@@ -259,12 +405,26 @@ driveReverse:
  sub r1,r1,lr,asr #1
  b slopeForce
 braking:
- mov r3,#0
- str r3,[r8,#{b+60}]
  mov r3,#14
  str r3,[r8,#{b+64}]
- ldr r3, ={round(self.braking*ONE/10000)}
- b retard
+ ldr r3, ={round(self.braking*ONE/10000)}""")
+        if self.brake_rise:
+            # The signed pedal slot holds either positive throttle or negative
+            # brake pressure. Pressure builds linearly and releases immediately.
+            e(f""" ldr lr,[r8,#{b+60}]
+ cmp lr,#0
+ movgt lr,#0
+ sub lr,lr,#{math.ceil(256/self.brake_rise)}
+ cmn lr,#256
+ ldrlt lr, =-256
+ str lr,[r8,#{b+60}]
+ rsb lr,lr,#0
+ mul r12,lr,r3
+ add r12,r12,#128
+ mov r3,r12,asr #8""")
+        else:
+            e(f" mov lr,#0\n str lr,[r8,#{b+60}]")
+        e(f""" b retard
 coasting:
  mov r3,#0
  str r3,[r8,#{b+60}]
@@ -290,7 +450,13 @@ slopeForce:
  ldr r3,[r8,#{b+48}]
  add r3,r3,r3,asr #3
  add r3,r3,#32768
- sub r1,r1,r3,asr #16
+ @ Hold on the hill until drive torque exceeds the slope load.
+ @ An unintended sign flip here kept resetting the reverse interlock.
+ sub r3,r1,r3,asr #16
+ eor lr,r1,r3
+ cmp lr,#0
+ movlt r1,#0
+ movge r1,r3
 driveLimit:
  ldr r3, ={speed}
  cmp r1,r3
@@ -371,18 +537,26 @@ steeringGain:
         e(f""" ldr r0,[r8,#{b+32}]
  cmp r0,#524288
  movgt r2,#0""")
-        follow(e,'r2',b,3)
+        follow(e,'r2',b,self.yaw_lag)
         e(f""" cmp r1,#0
  moveq r2,#0
  streq r2,[r8,#{b}]
  ldr r0,[r8,#{b+4}]
- sub r0,r0,r0,asr #4
+ sub r0,r0,r0,asr #{self.camera_lag}
  add r0,r0,r2
  str r0,[r8,#{b+4}]
  mov r0,r1,asr #6
  mov r3,r2,asr #5
  mul r12,r0,r3
  mov r0,r12""")
+        if self.roll_gain!=1:
+            e(f""" mov r3,#{round(self.roll_gain*64)}
+ mul r12,r3,r0
+ mov r0,r12,asr #6
+ cmp r0,#294912
+ movgt r0,#294912
+ cmn r0,#294912
+ ldrlt r0, =-294912""")
         # Delayed body roll follows signed lateral acceleration.
         self.body.emit(e,b+8,b+72)
         e(f""" ldr r0,[r8,#{b+12}]
@@ -392,10 +566,26 @@ steeringGain:
  movgt r0,#512
  cmn r0,#512
  ldrlt r0, =-512
- mov r0,r0,lsl #11""")
+ ldr r3, ={round(2048*self.pitch_gain)}
+ mul r12,r0,r3
+ mov r0,r12""")
         self.body.emit(e,b+16,b+76)
 
     def tyres(self,image):
+        roll=getattr(image.contacts,'roll',None)
+        if roll:
+            image.emit(f""" ldr lr,[r8,#{roll.player}]
+ cmp lr,#0
+ beq tyreGrip
+ @ No steering or drive while tipped. Retain the slide, with ground drag.
+ ldr r0,[r8,#16]
+ ldr r1,[r8,#20]
+ ldr lr,[r8,#{roll.player+40}]
+ cmp lr,#0
+ subeq r0,r0,r0,asr #6
+ subeq r1,r1,r1,asr #6
+ b tyreStore
+tyreGrip:""")
         # Resolve velocity into body axes. The projected lateral component
         # survives a turn until the available tyre force can remove it.
         b=self.b
@@ -442,9 +632,9 @@ noProjection:
  sub r3,lr,r12
  mov r3,r3,asr #14
  cmp r3,#0
- addgt lr,r3,#7
+ addgt lr,r3,#{(1<<self.slip_lag)-1}
  movle lr,r3
- mov lr,lr,asr #3
+ mov lr,lr,asr #{self.slip_lag}
  cmp lr,#{self.traction}
  movgt lr,#{self.traction}
  cmn lr,#{self.traction}
@@ -468,6 +658,7 @@ noProjection:
  cmp r3,#524288
  ldrgt r0,[r8,#16]
  ldrgt r1,[r8,#20]
+tyreStore:
  str r0,[r8,#16]
  str r1,[r8,#20]""")
 
@@ -568,6 +759,29 @@ noProjection:
  str r1,[r8,#{b+56}]""")
 
     def camera(self,image,call):
+        # The contact kick is already a damped world-space displacement.
+        # Project it across the camera, with no second integration state.
+        contact=getattr(image,'contacts',None)
+        if getattr(contact,'roll',None):
+            image.emit(f""" ldr r0,[r8,#{contact.kick}]
+ ldr r1,[r8,#{contact.kick+4}]
+ ldr r2,[r8,#8]
+ mov r2,r2,lsr #16
+ and r2,r2,#255
+ ldr r3, ={contact.table}
+ add r3,r3,r2,lsl #3
+ ldr r2,[r3]
+ ldr r3,[r3,#4]
+ mul lr,r1,r2
+ mov r2,r0
+ mul r0,r2,r3
+ sub r0,lr,r0
+ mov r0,r0,asr #10
+ cmp r0,#196608
+ movgt r0,#196608
+ cmn r0,#196608
+ ldrlt r0, =-196608""")
+            call('glRotatex','r0',0,0,ONE)
         image.emit(f""" ldr r0,[r8,#{self.lag}]
  mov r0,r0,asr #6
  mvn r1,#89

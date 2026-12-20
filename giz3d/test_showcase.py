@@ -63,7 +63,8 @@ class ReviewTests(unittest.TestCase):
         self.assertGreater(history[25][1]-history[25][2],60)
         self.assertGreater(history[2][2],0)
         self.assertEqual(history[2][2:],history[25][2:])
-        self.assertEqual(history[-1][2:],(0,0))
+        self.assertEqual(history[26][2:],history[0][2:])
+        self.assertEqual(history[-1][2],0)
 
     def test_impact_recovery(self):
         from .templates.derby import game
@@ -72,7 +73,7 @@ class ReviewTests(unittest.TestCase):
         fields=report['game']['contacts']
         kick=fields['kick']
         history=[]
-        events={1:[13],19:[37],23:[-13],43:[13],59:[-37],68:[37,-13],89:[13]}
+        events={1:[13],19:[37],23:[-13],43:[13],59:[-37],68:[37,-13],89:[13],144:[-37,-13]}
         run(bytes(binary),146,dt=50,files=report["card"],inputs=events,
             observe=lambda i,r:history.append(tuple(r(addr+j) for j in (40,fields['timer'],kick,kick+4))))
         hit=next(i for i,row in enumerate(history) if row[0])

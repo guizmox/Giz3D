@@ -4,9 +4,9 @@ Giz3D builds native 3D applications for the **Gizmondo**. Describe a scene in Py
 
 | [Iron Oval](giz3d/templates/derby.py) | [Cold Relay](giz3d/templates/tactical.py) |
 | --- | --- |
-| ![A numbered sedan taking a front corner impact in Iron Oval](docs/derby.png) | ![A guard returning fire between freight containers in Cold Relay](docs/tactical.png) |
-| Intercept three pursuing drivers. Score six hard hits in a minute. | Use cover to get past six guards in a floodlit yard. |
-| [Predictive steering and impacts](docs/drivers.md) · [Body deformation](docs/deform.md) | [Guard behaviour](docs/guards.md) · [Fire and reload](docs/magazine.md) |
+| ![A car rolling onto its roof in Iron Oval](docs/derby.png) | ![A guard returning fire between freight containers in Cold Relay](docs/tactical.png) |
+| Intercept four pursuing drivers. Score six hard hits in a minute. | Use cover to get past six guards in a floodlit yard. |
+| [Pursuit, impacts and rollovers](docs/drivers.md) · [Body deformation](docs/deform.md) | [Guard pathfinding](docs/guards.md) · [Fire and reload](docs/magazine.md) |
 
 These are 320 × 240 frames from the compiled games in the desktop ARM preview with Mesa. [Build both demos and replay the recorded inputs](docs/showcases.md) to inspect triangle counts, draw calls and simulated ARM work. The [movement controllers](docs/motion.md) and [HOG loader](docs/hog.md) are optional engine components.
 
@@ -94,4 +94,4 @@ bash tests/check.sh
 
 The check runs the unit suite, replays Ridge Run and Signal Yard with culling on and off, exercises visibility rules, compares standalone and shared executables, renders the lighthouse and checks both bridge crossings. Run with Python assertions enabled. [requirements.txt](requirements.txt) records the exact Python dependency versions used for the reference run.
 
-Giz3D 0.2.42 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.
+Giz3D 0.2.47 is an experimental engine for a legacy handheld. The preview implements a subset of the generated instructions and graphics calls. Confirm frame timing, input, storage, system notifications and audio on the target hardware.

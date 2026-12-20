@@ -153,9 +153,9 @@ skipServiceKey{tag}:''')
  cmp r0,#115
  beq pump''')
   self.key(122,14,'pump');self.key(114,10,'pump');self.key(112,6,'pump')
-  e(f''' cmp r0,#27
- beq shutdown
-{keys}
+  if not getattr(self.i,'right_shoulder',False):
+   e(' cmp r0,#27\n beq shutdown')
+  e(f'''{keys}
 dispatch:''')
   c('DispatchMessageW',self.msg)
   e(f' b pump\n{skip}:\n b pump')

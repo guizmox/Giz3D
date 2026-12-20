@@ -32,6 +32,29 @@ class Burst:
         self.frames=frames
         self.indices=asset(image,'burst.idx',np.arange(self.count,dtype='<u2').tobytes())
 
+    @staticmethod
+    def reject_near(image,x,z,minimum,skip):
+        """Skip a first-person burst inside a horizontal safety radius.
+
+        X and Z are state offsets containing packed model positions in GL
+        fixed units (64 units per metre). The camera follows the player.
+        """
+        if not 0<minimum<32:
+            raise ValueError('Expected positive near radius below 32 m')
+        image.emit(f""" ldr r0,[r8,#{x}]
+ ldr r1,[r8,#{z}]
+ ldr r2,[r8]
+ ldr r3,[r8,#4]
+ sub r0,r0,r2,lsl #6
+ sub r1,r1,r3,lsl #6
+ mov r0,r0,asr #16
+ mov r1,r1,asr #16
+ mul r2,r0,r0
+ mla r3,r1,r1,r2
+ ldr r2, ={round((minimum*64)**2)}
+ cmp r3,r2
+ blt {skip}""")
+
     def draw(self,image,call):
         """r0 holds elapsed 10 ms ticks. Call with texturing disabled."""
         skip='burstEnd'+str(len(image.lines))

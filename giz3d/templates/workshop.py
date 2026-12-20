@@ -124,11 +124,15 @@ missionRunning:
         p.begin()
         ink=(10,17,23,213)
         white=(235,235,216)
-        p.box(8,8,57,18,ink)
+        x,w=(0,84) if self.title=="IMPACTS" else (8,57)
+        p.box(x,8,w,18,ink)
 
         p.color(white)
 
-        p.variants(tuple(f'{i:02}/{self.goal:02}' for i in range(self.goal+1)),self.state+40,10,16)
+        if self.title=="IMPACTS":
+            p.variants(tuple(f'HITS {i:02}' for i in range(100)),self.state+40,10,8)
+        else:
+            p.variants(tuple(f'{i:02}/{self.goal:02}' for i in range(self.goal+1)),self.state+40,10,16)
         self.overlay(image,p)
         e(""" ldr r0,[r8,#124]
  cmp r0,#0
@@ -146,15 +150,19 @@ missionRunning:
 def surface(image,call,dirt):
     """Tile a single 128px material. No frame-by-frame upload."""
     texture=tiles[5 if dirt else 4].resize((128,128),Image.Resampling.LANCZOS)
+    if dirt:
+        # Desaturated worn tarmac. Keep the existing mip chain.
+        grain=np.asarray(texture,dtype=float).mean(2)
+        texture=np.clip(127+(grain[:,:,None]-grain.mean())*.34+np.array((4,1,0)),0,255).astype('u1')
     Page.from_rgb(texture,texture=404).upload(image,call,mipmaps=True)
 
 
-def ground(image,call,grade,*,stations=(),tint=None):
+def ground(image,call,grade,*,stations=(),tint=None,extent=32):
     """Bake longitudinal and transverse lighting into a single terrain draw."""
     import struct
-    xs=(-32,*stations,32)
+    xs=(-extent,*stations,extent)
     if any(x>=y for x,y in zip(xs,xs[1:])):
-        raise ValueError('Ground stations must increase inside the 64 m span')
+        raise ValueError('Ground stations must increase inside the terrain span')
     n=(len(grade.z)-1)*(len(xs)-1)
     data=bytearray()
     for j in range(len(grade.z)-1):

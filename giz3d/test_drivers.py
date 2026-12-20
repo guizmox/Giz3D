@@ -28,6 +28,23 @@ def trace(spawns,inputs,frames,dt=50,limit=20,grade=None):
 
 
 class DriverTests(unittest.TestCase):
+    def test_octagon_and_knockout(self):
+        for config in (ArenaDrivers(((18,18,0),),limit=20,octagon=True),
+                       ArenaDrivers(((0,2,0),),knockout=256)):
+            with self.assertRaises(ValueError):
+                config.prepare(bytearray(),512)
+        game=car()
+        game.contacts=ArenaDrivers(((12,12,225),),limit=18,octagon=True)
+        binary,_,_,report=game.compile("Corner")
+        info=report["game"]
+        pos=[]
+        def sample(i,rd):
+            def value(j):
+                return ((rd(info["address"]+j)+2**31)%2**32-2**31)/65536
+            pos.append(abs(value(0))+abs(value(4)))
+        run(bytes(binary),65,dt=50,inputs={1:[13,39],12:[-39]},observe=sample)
+        self.assertAlmostEqual(max(pos),18*2**.5,places=3)
+
     def test_intercept_and_restart(self):
         rows=trace(((0,-14,180),),{85:[17],86:[-17]},87)
         hit=next(i for i,row in enumerate(rows) if row[2])

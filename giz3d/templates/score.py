@@ -1,4 +1,5 @@
 """Bake mono effects at authoring time. The handheld only mixes two PCM voices."""
+import math
 from pathlib import Path
 import numpy as np
 from scipy import signal
@@ -35,8 +36,12 @@ def _motor(rng,cycles,load):
     low=_band(pressure,78,325,True)
     high=_band(pressure,320,1270,True)
     hiss=_band(rng.standard_normal(n),245,2020,True)
-    a=.72*low+(.52+.20*load)*high+(.13+14*pressure)*hiss
-    a=np.tanh(a*(.32+.11*load))
+    # Exhaust rasp and a load-dependent intake resonance survive small speakers.
+    bark=_band(np.tanh(pressure*61),175,630,True)
+    gear=np.sin(math.tau*phase*19+.65*np.sin(math.tau*phase*2))
+    a=1.08*low+(.40+.23*load)*high+(.09+9*pressure)*hiss
+    a+=(.32+.24*load)*bark+.16*gear*load
+    a=np.tanh(a*(.36+.17*load))
     # Fade to the PCM midpoint over 0.73 ms at each block boundary.
     # This lets the mixer change RPM on any block without an extra voice.
     a-=a.mean()
@@ -50,7 +55,7 @@ def _motor(rng,cycles,load):
 def compose(derby=False):
     music=Path(__file__).with_name('iron.u8' if derby else 'relay.u8').read_bytes()
     # Reserve the midrange on the single speaker for action cues.
-    bed=(np.frombuffer(music,'u1').astype(float)-128)*.85
+    bed=(np.frombuffer(music,'u1').astype(float)-128)*(.68 if derby else .85)
     music=(128+np.rint(bed)).astype('u1').tobytes()
     rng=np.random.default_rng(77)
     t=np.arange(15*BLOCK)/RATE
@@ -87,7 +92,7 @@ def compose(derby=False):
                           alarm=_pcm(incoming,1.15))
 
     motors={k:_motor(rng,c,load) for k,c,load in
-            [('idle',3,0.),('pull',6,.65),('fast',10,1.)]}
+            [('idle',3,0.),('pull',4,.72),('fast',8,1.)]}
     # The effect voice interrupts the motor. Bake a low engine bed directly
     # into the impact and tyre sounds, keeping runtime mixing unchanged.
     bed=np.resize((np.frombuffer(motors['pull'],'u1').astype(float)-128)/106,len(t))
@@ -100,10 +105,22 @@ def compose(derby=False):
     # Debris bounces off the floor pan well after the main crunch.
     for delay,level in ((.22,.25),(.245,.16),(.33,.19),(.393,.14),(.52,.105)):
         crash+=noise(2350,4300)*burst(delay,.038)*level
+    # Initial engine-block knock, buckling sheet metal and safety glass.
+    knock=np.sin(math.tau*(122*t+3.4*(1-np.exp(-84*t))))*burst(0,.086)
+    tear=noise(410,1970)*(.56+.44*np.cos(197*t+2*np.sin(t*60)))*burst(.036,.105)
+    glass=np.zeros_like(t)
+    for delay in rng.uniform(.048,.365,30):
+        glass+=noise(2450,4830)*burst(delay,rng.uniform(.004,.019))*rng.uniform(.09,.27)
+    crash=yard(.90*crash+1.7*knock+1.24*tear+.78*glass)
+    scrape=noise(255,1180)*burst(.003,.084)+.66*noise(1550,3910)*burst(.024,.047)
+    def clip(a,blocks,drive):
+        return _pcm(a[:blocks*BLOCK],drive)
     # A short, irregular scrub on the loose surface, with a resonant tyre band.
     drag=.79*noise(205,1090)+.36*noise(1450,3290)+.45*noise(830,975)
     flex=820*t+155*t*t+1.9*np.sin(t*41)+.31*np.sin(t*96)
     drag+=.65*np.sin(2*np.pi*flex)+.31*np.sin(4*np.pi*flex+.7)
     skid=drag*np.sin(np.pi*t/t[-1])**1.5*(.93+.15*np.sin(97*t)+.12*np.sin(48*t))
     return Soundtrack(music,crash=_pcm(crash+.38*bed,1.31),
-                      skid=_pcm(.65*skid+.72*bed,.65),**motors)
+                      skid=clip(.72*skid+.72*bed,8,.75),
+                      scrape=clip(.87*scrape+.38*bed,4,1.05),
+                      slam=clip(knock+.6*tear+.36*bed,3,1.24),**motors)

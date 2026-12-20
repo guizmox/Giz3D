@@ -1,4 +1,4 @@
-"""Fixed-step pursuit drivers for a closed, unobstructed square arena."""
+"""Fixed-step pursuit drivers for a closed, unobstructed arena."""
 from dataclasses import dataclass
 import math
 import struct
@@ -15,8 +15,16 @@ class ArenaDrivers:
     limit: float = 23.0
     speed: float = 15.5
     recovery: int = 48
+    roll_threshold: int = 0
+    octagon: bool = False
+    knockout: int = 0
+    corner_damage: bool = False
 
     def prepare(self,start,grid_size,grade=None):
+        if type(self.roll_threshold)!=int or not 0<=self.roll_threshold<=200000:
+            raise ValueError('Expected nonnegative roll threshold up to 200000')
+        if type(self.knockout)!=int or not 0<=self.knockout<=255:
+            raise ValueError("Invalid knockout damage")
         n=len(self.spawns)
         if not (1<=n<=4 and 8<=self.limit<grid_size/8-2 and 8<=self.speed<=20
                 and type(self.recovery) is int and 20<=self.recovery<=64):
@@ -24,10 +32,12 @@ class ArenaDrivers:
         masses=self.masses or (1450,)*n
         if not (len(masses)==n and all(800<=m<=2600 for m in masses)):
             raise ValueError('Expected one mass per driver in 800..2600 kg')
-        start.extend(bytes(64))
+        start.extend(bytes(128 if self.roll_threshold else 64))
         for i,((x,z,yaw),mass) in enumerate(zip(self.spawns,masses)):
             if not (abs(x)<=self.limit and abs(z)<=self.limit and math.isfinite(yaw)):
                 raise ValueError('Driver outside arena')
+            if self.octagon and abs(x)+abs(z)>self.limit*math.sqrt(2):
+                raise ValueError("Driver outside diagonal boundary")
             # Same position, yaw, signed speed and velocity layout as the player.
             # Then steering, reverse ticks, power train, lead, yaw impulse,
             # steer and speed requests, front and rear damage counters.
@@ -39,6 +49,9 @@ class ArenaDrivers:
             y=round(grade.height(z)*64*ONE) if grade else 0
             angle=round(grade.slope(z)*ONE) if grade else 0
             start.extend(struct.pack('<4i',y,0,y,angle))
+            if self.roll_threshold: start.extend(bytes(64))
+
+        if self.corner_damage:start.extend(bytes(16*(n+1)))
 
     def bind(self,image,base):
         return _Drivers(self,image,base)
@@ -51,10 +64,18 @@ class _Drivers:
         self.base=self.clock=base
         self.timer,self.index,self.strength,self.point,self.kick=(
             base+i for i in (4,8,12,16,28))
+        self.octagon=config.octagon
+        self.knockout=config.knockout
         self.recovery=config.recovery
-        self.first=base+64
+        if config.roll_threshold: self.stride=144
+        self.first=base+(128 if config.roll_threshold else 64)
         self.count=len(config.spawns)
         self.end=self.first+self.stride*self.count
+        self.corners=[self.end+i*16 for i in range(self.count+1)] if config.corner_damage else []
+        self.roll=None
+        if config.roll_threshold:
+            from .rollover import Rollover
+            self.roll=Rollover(image,self,config.roll_threshold)
         self.bound=round(config.limit*ONE)
         # One record per unordered pair, with mass fractions including restitution.
         masses=(image.motion.mass,)+(config.masses or (1450,)*self.count)
@@ -64,6 +85,8 @@ class _Drivers:
             for j in range(i+1,len(masses)):
                 share=round(300*masses[j]/(a+masses[j]))
                 pairs+=struct.pack('<4i',offsets[i],offsets[j],share,j-1)
+                if self.corners:
+                    pairs+=struct.pack('<2i',self.corners[i],self.corners[j])
         self.pairs=asset(image,'pairs.bin',pairs)
         self.stop=self.pairs+len(pairs)
         # Squared centre distance in Q6 indexes a common 1/r and
@@ -79,6 +102,92 @@ class _Drivers:
         if not -1<=k<self.count or end not in (0,1):raise ValueError("Invalid vehicle or end")
         return (self.base+56 if k==-1 else self.first+k*self.stride+56)+end*4
 
+    def clip_corner(self,image,player=False):
+        # Resolve penetration along the diagonal normal. Leave tangential
+        # motion unchanged and reflect a quarter of the outgoing normal speed.
+        if not self.octagon:return
+        base='r8' if player else 'r4'
+        tag='player' if player else 'driver'
+        e=image.emit
+        e(f""" ldr r0,[{base}]
+ ldr r1,[{base},#4]
+ cmp r0,#0
+ movge r2,r0
+ rsblt r2,r0,#0
+ cmp r1,#0
+ addge r2,r2,r1
+ sublt r2,r2,r1
+ ldr r3, ={round(self.bound*math.sqrt(2))}
+ subs r2,r2,r3
+ ble {tag}Inside
+ add r2,r2,#1
+ mov r2,r2,asr #1
+ cmp r0,#0
+ subge r0,r0,r2
+ addlt r0,r0,r2
+ cmp r1,#0
+ subge r1,r1,r2
+ addlt r1,r1,r2
+ str r0,[{base}]
+ str r1,[{base},#4]
+ ldr r2,[{base},#16]
+ ldr r3,[{base},#20]
+ cmp r0,#0
+ rsblt r2,r2,#0
+ cmp r1,#0
+ rsblt r3,r3,#0
+ adds lr,r2,r3
+ ble {tag}Inside
+ add lr,lr,lr,lsl #2
+ sub r2,r2,lr,asr #3
+ sub r3,r3,lr,asr #3
+ cmp r0,#0
+ rsblt r2,r2,#0
+ cmp r1,#0
+ rsblt r3,r3,#0
+ str r2,[{base},#16]
+ str r3,[{base},#20]""")
+        if not player:
+            e(""" mov r2,#36
+ str r2,[r4,#28]
+ mov r2,#0
+ str r2,[r4,#12]""")
+        e(f'{tag}Inside:')
+
+    def _target(self):
+        if not self.knockout or self.count<2:return ' mov r7,r8'
+        # Alternate pressure on the player with an intercept of the next
+        # rival when active. Only reconsider when steering is sampled.
+        return f""" mov r7,r8
+ sub r0,r4,r8
+ mov r0,r0,lsr #4
+ add r0,r0,r10,lsr #7
+ tst r0,#1
+ beq targetReady
+ add r7,r4,#{self.stride}
+ add r0,r8,#{self.end}
+ cmp r7,r0
+ addge r7,r8,#{self.first}
+ ldr r0,[r7,#56]
+ ldr r1,[r7,#60]
+ add r0,r0,r1
+ cmp r0,#{self.knockout}
+ movge r7,r8
+targetReady:"""
+
+    def _disabled(self):
+        if not self.knockout:return ''
+        return f""" ldr r0,[r4,#56]
+ ldr r1,[r4,#60]
+ add r0,r0,r1
+ cmp r0,#{self.knockout}
+ blt stillRunning
+ mov r1,#0
+ str r1,[r4,#12]
+ mov r7,#0
+ b driverTraction
+stillRunning:"""
+
     def tick(self,image,extension,grade):
         e=image.emit
         # Preserve frame context in the spare outgoing argument area.
@@ -93,7 +202,33 @@ class _Drivers:
  tst r0,#1
  bne arenaExit
  stmia sp,{{r4-r7,r9-r11}}
- mov r10,r0,lsr #1
+""")
+        if self.roll:
+            self.roll.advance(image)
+            # Decaying yaw momentum keeps the camera looking along the old
+            # path as the body turns. The camera damper catches up at 100 Hz.
+            e(f""" ldr r0,[r8,#{self.base+48}]
+ ldr r1,[r8,#{self.roll.player}]
+ cmp r1,#0
+ movne r0,#0
+ cmp r0,#0
+ beq noSpin
+ ldr r1,[r8,#8]
+ add r1,r1,r0
+ str r1,[r8,#8]
+ ldr r1,[r8,#{image.motion.b+4}]
+ add r1,r1,r0
+ str r1,[r8,#{image.motion.b+4}]
+ sub r0,r0,r0,asr #4
+ add r1,r0,#512
+ cmp r1,#0
+ blt noSpin
+ cmp r1,#1024
+ movle r0,#0
+noSpin:
+ str r0,[r8,#{self.base+48}]""")
+        e(f" ldr r0,[r8,#{self.clock}]\n mov r10,r0,lsr #1")
+        e(f"""
  add r4,r8,#{self.first}
  ldr r11, ={self.table}
  mov r0,#0
@@ -110,12 +245,14 @@ driverStep:
  add r0,r0,r10
  tst r0,#3
  bne driverControl
- @ Predict the player's position over the driver's individual lead time.
+ @ Predict the target's position over the driver's individual lead time.
+{self._target()}
  ldr r12,[r4,#40]
- ldr r0,[r8]
- ldr r1,[r8,#4]
- ldr r2,[r8,#16]
- ldr r3,[r8,#20]
+ ldr r0,[r7]
+ ldr r1,[r7,#4]
+ ldr r2,[r7,#16]
+ ldr r3,[r7,#20]
+ ldr r7,[r4,#8]
  mla r0,r2,r12,r0
  mla r1,r3,r12,r1
  ldr r2,[r4]
@@ -149,6 +286,8 @@ driverTurn:
  str r0,[r4,#52]
  str r2,[r4,#48]
 driverControl:
+{self._airborne()}
+{self._disabled()}
  ldr r2,[r4,#64]
  ldr r3,[r4,#72]
  sub r2,r2,r3
@@ -248,6 +387,7 @@ wallDriver{axis}:
  moveq r1,#0
  streq r1,[r4,#12]
 wallEnd{axis}:""")
+        self.clip_corner(image)
         # Linear interpolation over neighbouring grade samples prevents the
         # 1/16 m sample boundaries from injecting vertical acceleration.
         e(f""" ldr r0,[r4,#4]
@@ -302,6 +442,45 @@ driverAir:
             extension.on_contact(image,self)
         e('arenaExit:')
         image.pool()
+
+    def _airborne(self):
+        if not self.roll: return ''
+        return """ ldr r0,[r4,#80]
+ cmp r0,#0
+ movne r7,#1
+ bne driverCoast"""
+
+    def _corner_hits(self):
+        if not self.corners:return ''
+        # The axle vector reverses for the rear disc. Project the signed
+        # normal onto body right, inverting it for the second participant.
+        code=[]
+        for k in (0,1):
+            code.append(f""" mul lr,r1,r{9+2*k}
+ mul r3,r0,r{10+2*k}
+ sub lr,lr,r3
+ tst r7,#{1<<k}
+ rsb{'eq' if k else 'ne'} lr,lr,#0
+ ldr r3,[r6,#{16+k*4}]
+ add r3,r8,r3
+ addne r3,r3,#8
+ @ A central hit compresses both rails. Oblique hits load just one.
+ cmp lr,#1179648
+ bgt rightRail{k}
+ ldr r12,[r3]
+ cmp r12,#2
+ addlt r12,r12,#1
+ strlt r12,[r3]
+rightRail{k}:
+ cmn lr,#1179648
+ blt railsDone{k}
+ ldr r12,[r3,#4]
+ cmp r12,#2
+ addlt r12,r12,#1
+ strlt r12,[r3,#4]
+railsDone{k}:""")
+        return f" str r12,[r8,#{self.base+52}]\n" + (
+            code[0]+f"\n ldr r12,[r8,#{self.base+52}]\n"+code[1]+f"\n ldr r12,[r8,#{self.base+52}]")
 
     def pair_pass(self,image):
         e=image.emit
@@ -409,6 +588,7 @@ driverPair:
  cmp lr,#255
  addlt lr,lr,#1
  strlt lr,[r3,#56]
+{self._corner_hits()}
  @ A hard strike briefly unloads the suspension. Bound launch
  @ velocity to 1.56 m/s regardless of any simultaneous contacts.
  mov lr,r2,lsl #3
@@ -438,6 +618,7 @@ minorContact:
  mov lr,lr,asr #8
  rsb lr,lr,#0
  str lr,[r5,#44]
+
  mul lr,r9,r1
  mul r12,r10,r0
  sub lr,lr,r12
@@ -449,6 +630,23 @@ minorContact:
  ldreq lr,[r8,#8]
  addeq lr,lr,r12,lsl #2
  streq lr,[r8,#8]
+""")
+        if self.roll:
+            self.roll.impact(image,self.table)
+            e(f""" cmp r4,r8
+ bne noPlayerSpin
+ ldr lr,[r8,#{self.roll.player}]
+ cmp lr,#0
+ bne noPlayerSpin
+ ldr lr,[r8,#{self.base+48}]
+ add lr,lr,r12
+ cmp lr,#139264
+ movgt lr,#139264
+ cmn lr,#139264
+ ldrlt lr, =-139264
+ str lr,[r8,#{self.base+48}]
+noPlayerSpin:""")
+        e(f"""
  cmp r2,#1024
  blt respondPair
  mov lr,#44
@@ -529,7 +727,7 @@ minorContact:
 scaledContactSpeed:
  str r0,[r4,#12]
 pairNext:
- add r6,r6,#16
+ add r6,r6,#{24 if self.corners else 16}
  ldr r0, ={self.stop}
  cmp r6,r0
  blt driverPair""")
@@ -568,6 +766,7 @@ pairNext:
     def chassis(self,image,call,k):
         if not 0<=k<self.count:raise ValueError('Unknown driver')
         off=self.first+self.stride*k
+        if self.roll: self.roll.transform(image,call,k)
         image.emit(f""" ldr r1,[r8,#{off+64}]
  ldr r2,[r8,#{off+72}]
  sub r1,r1,r2""")

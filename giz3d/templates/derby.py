@@ -1,4 +1,4 @@
-"""Iron Oval. Land six high-speed impacts in one minute."""
+"""Iron Oval. Stay running as the field thins out."""
 import numpy as np
 from giz3d.deform import draw_staged, stages
 from giz3d.rgb_page import Page
@@ -10,9 +10,10 @@ from giz3d.templates.workshop import Model, Mission, build, light, horizon, grou
 from giz3d.templates.score import compose
 from giz3d.grade import Grade
 from giz3d.burst import Burst
-from giz3d.motion import DriveMotion
+from giz3d.motion import DriveMotion, Spring
 
-grade=Grade([(-32,2),(-24,2),(-16,0),(-11,0),(-5,1.35),(1,0),(9,0),(16,.85),(19,.85),(25,2),(32,2)])
+grade=Grade([(-52,3.8),(-42,2.4),(-36,1.15),(-28,.25),(-19,0),
+             (0,0),(19,0),(28,.25),(36,1.15),(42,2.4),(52,3.8)])
 
 rubber=(28,25,30)
 chrome=(156,154,143)
@@ -21,13 +22,28 @@ rust=(139,66,34)
 gold=(255,185,43)
 
 
-blue=(115,156,165)
+blue=(242,239,231)
 
 
 def livery_atlas():
     # Three slanted, worn door numbers. Reuse tiles not sampled in the bowl.
     materials=page.copy()
     y,x=np.mgrid[:64,:64]
+    # A bright cloud bank in the existing sky tile, mirrored at the seams.
+    rng=np.random.default_rng(411)
+    cloud=np.zeros_like(x,float)
+    for n in (2,4,8,16,32):
+        patch=rng.normal(size=(n+1,n+1))
+        f=np.linspace(0,n,64)
+        rows=np.array([np.interp(f,np.arange(n+1),r) for r in patch])
+        cloud+=np.array([np.interp(f,np.arange(n+1),r) for r in rows.T]).T/n**.62
+    cover=np.clip(.23+.96*cloud+.008*y,0,1)
+    sky=np.array([30,96,164])+(np.array([252,252,239])-[30,96,164])*cover[:,:,None]
+    materials[192:,192:]=sky
+    # Satin enamel. Preserve panel wear without black patches across the roof.
+    for x0 in (0,64):
+        block=materials[128:192,x0:x0+64]
+        block[:]=np.clip(block.astype(float)*.40+148,0,255)
     u=x+(y-32)*.22
     wear=page[128:192,64:128].astype(float)
     masks={1:('010','110','010','010','111'),2:('111','001','111','100','111'),
@@ -51,24 +67,41 @@ def livery_atlas():
 atlas=livery_atlas()
 
 
-def crush(mesh,side):
-    # Quantized in 1/64 m. Fold sheet metal, keeping the cabin and axles rigid.
+def crush(mesh,side,right):
+    # Split the rails at the centreline. A crease behind the crumple zone
+    # lifts the bonnet or deck while the bumper droops and folds inward.
     def bend(xyz,stage):
         x,y,z=xyz.T
-        edge=np.clip((side*z-109)/34,0,1)
-        edge[y<17]=0
-        edge[y>65]=0
-        fold=edge*(.86+.14*np.sin(x*.063+side))
-        z-=np.rint(side*stage*12*fold)
-        y+=np.rint((np.sin(x*.048)-.24)*stage*3*edge)
+        depth=side*z
+        edge=np.clip((depth-99)/45,0,1)
+        edge[(y<17)|(y>65)|((x>=0)!=right)]=0
+        # Preserve wheels on the merged rival mesh.
+        edge[(abs(x)>=53)&(y<49)&(depth<=119)]=0
+        rail=1 if right else -1
+        fold=edge*(.68+.26*abs(x)/68+.13*np.cos(.15*x))
+        hinge=np.clip(1-abs(depth-119)/23,0,1)
+        y+=np.rint(stage*edge*np.where(y>=44,
+            17*hinge+4*np.sin(x*.14+side)-2,-5+2*np.sin(x*.19)))
+        z-=np.rint(side*(14 if stage==1 else 34)*fold)
+        x-=np.rint(rail*stage*edge*(2+3*np.cos(.1*y)))
         return xyz
     return stages(mesh,(lambda xyz:bend(xyz,1),lambda xyz:bend(xyz,2)))
+
+
+def roof_damage(mesh):
+    def dent(xyz,stage):
+        x,y,z=xyz.T
+        load=np.clip((y-67)/18,0,1)
+        y-=np.rint(load*(8+3*np.sin(.07*x+.11*z))*stage)
+        x+=np.rint(load*stage*3)
+        return xyz
+    return stages(mesh,(lambda xyz:dent(xyz,1),lambda xyz:dent(xyz,2)))
 
 
 def bank_color(x,z):
     # Floodlights fall off towards the stands. Keep the centre a cooler tone.
     shade=min(1.,max(0.,(max(abs(x),abs(z))-17)/9))
-    return tuple(round(c*(1-.38*shade)) for c in (177,169,161))
+    return tuple(round(c*(1-.15*shade)) for c in (177,181,190))
 
 
 def stock(paint,wagon=False,gear=None,number=8):
@@ -78,126 +111,160 @@ def stock(paint,wagon=False,gear=None,number=8):
     steel=(189,179,164)
     dark=(66,63,61)
     glass=(82,80,74)
-    tail=1.86 if wagon else .85
-    # Longitudinal stations give the wings a crown and taper both bumpers.
-    ribs=[(-2.31,.84,.71),(-1.87,.99,.87),(-1.01,1.02,.92),
-          (1.24,1.00,.91),(1.98,.96,.85),(2.24,.88,.82)]
-    for (z,w,h),(v,d,k) in zip(ribs,ribs[1:]):
-        q((-w,h,z),(w,h,z),(d,k,v),(-d,k,v),paint,9)
+    # Arch openings follow the tyres. A second belt folds in toward the glass.
+    tail=1.77 if wagon else (.55 if number in (8,3) else .93)
+    ribs=[(-2.31,.76,.645),(-2.08,.94,.748),(-1.88,1,.81),(-1.74,1.026,.86),
+          (-1.46,1.04,.89),(-1.18,1.027,.91),(-1.02,1,.92),
+          (1.0,1,.92),(1.15,1.03,.921),(1.44,1.04,.92),(1.72,1.026,.90),
+          (1.86,1,.88),(2.09,.926,.84),(2.24,.79,.78)]
+    bottoms=(.33,.29,.34,.674,.795,.67,.29,.29,.67,.795,.67,.34,.3,.34)
+    for j,((z,w,h),(v,d,k)) in enumerate(zip(ribs,ribs[1:])):
+        q((.91*-w,h,z),(.91*w,h,z),(.91*d,k,v),(-.91*d,k,v),paint,9)
         for side in (-1,1):
-            q((side*w,.29,z),(side*d,.29,v),(side*d,k,v),(side*w,h,z),
-              (222,212,191) if z==-1.01 else paint,number if z==-1.01 else 9,
+            door=j==6
+            q((side*w,bottoms[j],z),(side*d,bottoms[j+1],v),
+              (side*d,k-.074,v),(side*w,h-.074,z),
+              (226,216,195) if door else paint,number if door else 9,
               ((1,1),(0,1),(0,0),(1,0)) if side==1 else ((0,1),(1,1),(1,0),(0,0)))
-            q((side*w,h,z),(side*d,k,v),(side*(d+.023),k-.055,v),
-              (side*(w+.023),h-.055,z),steel,2)
+            q((side*w,h-.074,z),(side*d,k-.074,v),(side*d*.91,k,v),
+              (side*w*.91,h,z),tuple(min(255,int(c*1.3)) for c in paint),9)
     for z,w,h in (ribs[0],ribs[-1]):
         q((-w,.3,z),(w,.3,z),(w,h,z),(-w,h,z),paint,9)
         m.box(0,.39,z,w*2.08,.16,.17,steel,tile=9)
         for s in (-1,1):
             x=s*.631
-            m.box(x,.642,z,.42,.18,.072,rubber)
+            q((x-.19,.52,z*1.01),(x+.19,.52,z*1.01),(x+.19,.73,z*1.01),(x-.19,.73,z*1.01),rubber)
             q((x-.19,.58,z*1.027),(x+.19,.58,z*1.027),
               (x+.19,.70,z*1.027),(x-.19,.70,z*1.027),
               (142,34,18) if z>0 else (215,205,158))
     m.box(0,.61,2.252,.39,.148,.05,dark,tile=2)
     m.box(0,.62,-2.337,.77,.15,.041,steel,tile=6)
-    q((-.90,.924,-1.07),(.90,.924,-1.07),(.731,1.42,-.45),(-.731,1.42,-.45),glass,10)
-    rz=2.04 if wagon else 1.49
-    q((-.88,.92,rz),(.88,.92,rz),(.72,1.42,tail),(-.72,1.42,tail),glass,10)
+    # A raked windshield, tapered pillars and a shallow crown on the fastback.
+    rz=1.98 if wagon else 1.65
+    top=1.49 if wagon else (1.323 if number in (8,3) else 1.405)
+    front=-.32 if not wagon else -.52
+    q((-.907,.913,-1.16),(.907,.913,-1.16),(.67,top,front),(-.67,top,front),glass,10)
+    q((-.87,.907,rz),(.87,.907,rz),(.67,top,tail),(-.67,top,tail),glass,10)
     for s in (-1,1):
-        x=.92*s
-        y=.748*s
-        q((x,.919,-1.07),(x,.919,rz),(y,1.42,tail),(y,1.42,-.45),glass,10)
-        for foot,roof,width in ((-1.11,-.49,.084),(.27,.27,.078),(rz-.18,tail-.19,.23)):
-            q((x,.91,foot),(x,.91,foot+width),(y,1.435,roof+width),(y,1.435,roof),paint,9)
-        q((.86*s,.91,rz+.04),(.96*s,.91,rz+.04),(.77*s,1.455,tail),(.68*s,1.455,tail),paint,9)
-        q((-.62*s,.942,rz+.03),(-.54*s,.942,rz+.03),(.59*s,1.41,tail+.026),(.51*s,1.41,tail+.026),steel,2)
+        x=.914*s
+        y=.682*s
+        q((x,.91,-1.16),(x,.91,rz),(y,top,tail),(y,top,front),glass,10)
+        for foot,roof,width in ((-1.19,front-.03,.073),(.18,.15,.082),(rz-.34,tail-.19,.23)):
+            q((x,.91,foot),(x,.91,foot+width),(y,top,roof+width),(y,top,roof),paint,9)
+        q((.81*s,.903,rz+.04),(.936*s,.90,rz+.04),(.70*s,top,tail),(.58*s,top,tail),paint,9)
+        q((.66*s,.91,rz+.03),(.051*s,top,tail+.026),
+          (.125*s,top,tail+.026),(.737*s,.91,rz+.03),steel,2)
         wheels=m if gear is None else gear
         for z in ((-1.463,1.435) if gear is None else (0,)):
             y=.374 if gear is None else 0
-            wheels.tube((.84*s,y,z),(1.075*s,y,z),.38,.38,rubber,n=10,caps=False)
+            segments=8 if gear is None else 10
+            wheels.tube((.84*s,y,z),(1.075*s,y,z),.38,.38,rubber,n=segments,caps=False)
             if gear is not None:
                 wheels.tube((.813*s,y,z),(.842*s,y,z),.37,.37,rubber,n=8,caps=True)
             x=1.078*s
-            wheels.quad((x,y-.37,z-.37),(x,y-.37,z+.37),(x,y+.37,z+.37),(x,y+.37,z-.37),steel,11)
-    q((-.758,1.453,-.49),(.758,1.453,-.49),(.758,1.453,tail+.03),(-.758,1.453,tail+.03),
-      (185,181,165) if paint==blue else paint,8 if paint==blue else 9,((0,0),(1,0),(1,1),(0,1)))
-    # Dark contact patch and rear tyres are visible beneath the bumper.
-    # Stamped seam beneath the windows and sill protectors.
+            # Radial wheel faces avoid rectangular tyre silhouettes.
+            for j in range(segments):
+                a,b=(j*2*np.pi/segments,(j+1)*2*np.pi/segments)
+                def point(t,r):
+                    return (x,y+r*np.sin(t),z+r*np.cos(t))
+                wheels.quad(point(a,.375),point(b,.375),point(b,.204),point(a,.204),rubber)
+            wheels.quad((x,y-.206,z-.206),(x,y-.206,z+.206),(x,y+.206,z+.206),(x,y+.206,z-.206),steel,11)
+    q((-.69,top,front),(.69,top,front),(.69,top,tail),(-.69,top,tail),
+      (255,255,255) if paint==blue else paint,8 if paint==blue else 9)
     for sign in (-1,1):
-        for y,w,c in ((.33,1.03,rubber),(.884,1.025,steel)):
-            q((sign*w,y,-1.2),(sign*w,y,1.25),(sign*w,y+.038,1.25),
-              (sign*w,y+.038,-1.2),c,2)
-    for side in (-1,1):
-        if gear is None:m.box(side*.86,.235,1.77,.305,.412,.402,rubber,tile=6)
-        m.box(side*.644,.65,2.312,.022,.132,.025,(58,41,33))
-        m.box(side*.537,.65,2.312,.022,.132,.025,(58,41,33))
-        q((side*.442,.337,2.34),(side*.793,.337,2.34),
-          (side*.793,.38,2.34),(side*.442,.38,2.34),steel,2)
-    m.box(0,.82,2.22,1.78,.05,.083,(154,142,129),tile=2)
-    m.box(.024,.68,2.286,.23,.033,.026,steel,tile=9)
-    m.box(0,.274,0,1.56,.135,3.54,(37,35,32),tile=2)
+        q((sign*1.01,.31,-1),(sign*1.01,.31,1),(sign*1.01,.38,1),(sign*1.01,.38,-1),rubber,2)
+    # Rear transom, dark lamp surrounds and a shallow deck lip.
     for sign in (-1,1):
-        m.box(sign*.89,.41,1.53,.28,.51,.44,rubber,tile=6)
-        q((sign*.73,.92,rz+.035),(sign*.05,1.425,tail+.025),
-          (sign*.12,1.425,tail+.025),(sign*.80,.92,rz+.035),steel,2)
+        q((.27*sign,.56,2.273),(.845*sign,.53,2.273),
+          (.845*sign,.718,2.273),(.27*sign,.74,2.273),rubber)
+        for t in ((.51,.68) if gear else ()):
+            q((sign*t,.56,2.31),(sign*(t+.02),.56,2.31),
+              (sign*(t+.02),.715,2.31),(sign*t,.715,2.31),dark)
+        q((.77*sign,.3,2.26),(.952*sign,.3,2.09),
+          (.952*sign,.775,2.09),(.77*sign,.74,2.26),paint,9)
+    if not wagon:
+        q((-.92,.864,2.022),(.92,.864,2.022),(.84,.966,2.23),(-.84,.966,2.23),paint,9)
+        q((-.84,.966,2.23),(.84,.966,2.23),(.79,.783,2.237),(-.79,.783,2.237),dark,2)
+    # Welded side protection, engine vents and exposed differential.
+    for sign in (-1,1):
+        a,b=sign*1.038,sign*1.039
+        q((a,.4,-1.02),(a,.4,1.01),(b,.493,1.01),(b,.493,-1.02),steel,2)
+        q((sign*.29,.861,-1.72),(sign*.66,.861,-1.72),
+          (sign*.61,.922,-1.27),(sign*.22,.922,-1.27),rubber,6)
+    q((-.62,.154,-1.5),(.62,.154,-1.5),(.62,.154,1.56),(-.62,.154,1.56),dark,6)
+    if gear is not None:
+        for sign in (-1,1):
+            q((sign*.8,.33,2.351),(sign*.72,.33,2.351),
+              (sign*.55,.84,2.291),(sign*.641,.84,2.291),steel,2)
+            q((sign*.77,top+.011,front),(sign*.59,top+.011,front),
+              (sign*.59,top+.011,tail),(sign*.77,top+.011,tail),rubber)
+        for x in (-.57,.57):
+            m.tube((x,.252,2.05),(x,.252,2.34),.075,.075,steel,2,6,False)
+            q((x-.055,.197,2.346),(x+.055,.197,2.346),
+              (x+.055,.307,2.346),(x-.055,.307,2.346),rubber)
+    m.box(0,.274,0,1.55,.135,3.54,(37,35,32),tile=2)
     return m.mesh()
 
 
 def stadium(game):
+    """Eight clipped straights. The outer apron rises behind the collision line."""
     m=Model()
     horizon(m,False)
-    for j in range(4):
+    for part in m.parts[::2]:
+        part.colors[:]=255
+    for j in range(8):
         side=Model()
-        for i in range(-6,7):
-            x=i*4
-            side.quad((x-2,0,-25.5),(x+2,0,-25.5),(x+2,.98,-25.5),(x-2,.98,-25.5),
-                      (197,183,150) if i%3==0 else (151,144,135),13 if i%3==0 else 0)
-            side.quad((x-2,.98,-25.5),(x+2,.98,-25.5),(x+2,.98,-26.5),(x-2,.98,-26.5),chrome,0)
-            side.quad((x-.07,0,-27),(x+.07,0,-27),(x+.07,4,-27),(x-.07,4,-27),rubber)
-            if j%2 or abs(i)>1:
-                side.quad((x-2,.1,-29),(x+2,.1,-29),(x+2,6.6,-36),(x-2,6.6,-36),(147,149,149),12)
-                side.quad((x-2,6.6,-36),(x+2,6.6,-36),(x+2,7.2,-36),(x-2,7.2,-36),chrome,2)
-        # Continuous corner grandstands. Corner supports fill the open gaps.
-        side.quad((26,.1,-29),(29,.1,-26),(36,6.6,-26),(26,6.6,-36),(126,129,133),12)
-        side.quad((26,6.6,-36),(36,6.6,-26),(36,7.2,-26),(26,7.2,-36),chrome,2)
-        for t in (25,29):
-            side.box(t,4,-30,.21,8,.21,rubber)
+        q=side.quad
+        for i in range(-5,5):
+            x=i*3.54
+            y=x+3.54
+            # Sloping concrete, painted diagonal stripes and a tyre rail.
+            q((x,-.12,-42),(y,-.12,-42),(y*1.07,1.95,-45),(x*1.07,1.95,-45),
+              (184,183,170),0)
+            q((x,.03,-41.97),(y,.03,-41.97),(y*1.03+.55,.94,-43.27),
+              (x*1.03+.55,.94,-43.27),(212,36,26) if i%2 else (248,241,222))
+            q((x*1.07,1.94,-45),(y*1.07,1.94,-45),(y*1.07,2.34,-45),
+              (x*1.07,2.34,-45),rubber,2)
+            if j%2 or abs(i+.5)>1:
+                q((x*1.07,2.3,-45),(y*1.07,2.3,-45),(y*1.36,9,-57),
+                  (x*1.36,9,-57),(218,219,215),12)
+                q((x*1.36,9,-57),(y*1.36,9,-57),(y*1.36,9.45,-57),
+                  (x*1.36,9.45,-57),chrome,2)
+            if i in (-4,2):
+                q((x,2.4,-44.9),(x+6,2.4,-44.9),(x+6,3.55,-44.9),
+                  (x,3.55,-44.9),(255,241,208),13)
         if not j%2:
-            side.box(0,3,-32,12.4,6,3,(169,157,138),tile=0)
-            side.box(0,6.6,-32,10,2.4,3.68,(183,163,132),tile=14)
-            side.box(0,7.95,-32,11,.33,4.05,rubber)
-            side.box(0,1.9,-30,6.5,4,.13,(72,70,69),tile=1)
-        for y in (1.3,2.43,3.8):
-            side.quad((-27,y,-27),(27,y,-27),(27,y+.063,-27),(-27,y+.063,-27),rubber)
-        for x in (-19,19):
-            for d in (-.42,.42):
-                side.box(x+d,6,-36,.167,12,.15,rubber)
-            for k in range(8):
-                y=1.5*k
-                a,b=(x-.42,x+.42) if k%2 else (x+.42,x-.42)
-                side.quad((a,y,-36),(a+.09,y,-36),(b+.09,y+1.5,-36),(b,y+1.5,-36),rubber)
-            side.box(x,12,-36,3.5,1.8,.46,rubber)
-            side.quad((x-2.8,6.45,-35),(x+2.8,6.45,-35),(x+2.8,7.44,-35),(x-2.8,7.44,-35),
-                      (185,168,139),13)
-            for y in (11.59,12.41):
-                for i in range(-2,3):
-                    a=x+i*.65
-                    side.quad((a-.25,y-.23,-35.7),(a+.25,y-.23,-35.7),
-                              (a+.25,y+.23,-35.7),(a-.25,y+.23,-35.7),(255,241,198))
-        m.parts.append(side.mesh().moved((0,0,0),90*j))
-    for s in (-1,1):
-        game.add(BoxCollider(-28,26*s-.5,28,26*s+.5),BoxCollider(26*s-.5,-28,26*s+.5,28))
+            side.box(0,4,-47,10,8,5,(224,111,72),tile=0)
+            side.box(0,2.76,-44.4,6.6,4.7,.18,(47,80,74),tile=1)
+            side.box(0,8.2,-47,11,.48,6,rubber)
+            side.box(0,9.65,-47,6.2,2.7,3.6,(189,173,141),tile=14)
+            side.box(0,11,-47,7,.38,4,rubber)
+        if j in (0,3,5,6):
+            for x,h in ((-13,22),(-7,17)):
+                side.tube((x,1,-62),(x,h,-62),2.65,1.9,(212,178,143),0,7,False)
+                side.tube((x,h-1.6,-62),(x,h+.35,-62),2,2.04,rubber,2,7,False)
+        if j%2:
+            for x in (-11,11):
+                side.box(x,8,-54,.25,16,.22,rubber)
+                side.box(x,16,-54,5.2,2,.4,rubber)
+                for k in range(5):
+                    a=x-2+k
+                    q((a-.34,15.4,-53.74),(a+.34,15.4,-53.74),
+                      (a+.34,16.6,-53.74),(a-.34,16.6,-53.74),(255,247,205))
+        m.parts.append(side.mesh().moved((0,0,0),45*j))
+    for sign in (-1,1):
+        game.add(BoxCollider(-44,42.5*sign-.5,44,42.5*sign+.5),
+                 BoxCollider(42.5*sign-.5,-44,42.5*sign+.5,44))
     m.drape(grade)
     game.add(Object3D(m.mesh()))
 
 
 class Arena(Mission):
-    initial=bytes(44)
+    initial=bytes(24)+(5).to_bytes(4,"little")+bytes(16)
     title='IMPACTS'
-    goal=6
+    goal=99
     win='   EVENT WON'
-    loss='   TIME EXPIRED'
+    loss='   WRECKED'
     accent=gold
 
     def setup(self,image,call):
@@ -210,8 +277,8 @@ class Arena(Mission):
                           colors=[(255,235,154),(253,146,37),(255,202,88)],
                           speed=7.6,up=(1.7,5.6),width=.034,length=.029)
         self.shade=bytearray()
-        for z in (-65,60):
-            light.spot(self.shade,0,5,z,122,167,(158,155,150))
+        for z in (-65,0,60):
+            light.spot(self.shade,0,7,z,128,172,(192,190,186))
         self.lamps=bytearray()
         self.cones=bytearray()
         self.smoke=bytearray()
@@ -221,20 +288,14 @@ class Arena(Mission):
             for j in range(5):
                 light.vertical(self.dust,side*(61+8*j),14+6*j,108+j*22,
                                29+j*5,22+j*4,(17,14,9),profile=0)
-        for j in range(4):
-            light.vertical(self.smoke,-14+6*j,67+15*j,-85+j*16,
-                           26+6*j,34+j*4,(50,48,46),profile=0)
+        for j in range(6):
+            light.vertical(self.smoke,-14+6*j,72+32*j,-85+j*12,
+                           26+8*j,40+j*5,(112,107,105),profile=0)
         for x in (-40,40):
             light.vertical(self.lamps,x,41,-154,54,38,(255,231,173))
             light.vertical(self.lamps,x,41,151,35,22,(157,22,6))
             light.emit_quad(self.cones,[(x+t*w,y,z) for z,y,w in
                             ((-147,6,47),(-399,9,119)) for t in (-1,1)],(109,97,74),2)
-
-        self.lights=bytearray()
-        for x in (-19,19):
-            for z in (-35,35):
-                light.vertical(self.lights,x*64,14*64,z*64,330,225,(230,206,171))
-                light.vertical(self.lights,z*64,14*64,x*64,330,225,(230,206,171),axis=1)
 
     def wall_contact(self,image,axis):
         # Called only on a blocked axis. Preserve r0/r1/r12 until both axes settle.
@@ -250,20 +311,33 @@ class Arena(Mission):
     def tick(self,image,grid,triggers):
         e=image.emit
         self.clock(image)
-        e(""" ldr r2,[r8,#40]
- cmp r2,#6
- blt arenaLive
- cmp r1,#0
- moveq r2,#1
- streq r2,[r8,#124]
- b arenaDone
-arenaLive:
- ldr r2, =6000
- cmp r0,r2
- movge r2,#2
- strge r2,[r8,#124]
-""")
-        e('arenaDone:')
+        c=image.contacts
+        e(" mov r2,#1")
+        for k in range(c.count):
+            e(f""" ldr r0,[r8,#{c.damage(k,0)}]
+ ldr r3,[r8,#{c.damage(k,1)}]
+ add r0,r0,r3
+ cmp r0,#{c.knockout}
+ addlt r2,r2,#1""")
+        e(""" str r2,[r8,#136]
+ cmp r2,#1
+ moveq r0,#1
+ streq r0,[r8,#124]
+ beq arenaDone
+ ldr r0,[r8,#120]
+ cmp r0,#22
+ movge r0,#2
+ strge r0,[r8,#124]
+arenaDone:""")
+        # Actual roof or ground contact sets this latch in the solver.
+        s=image.contacts.roll.player+48
+        e(f""" ldr r0,[r8,#{s}]
+ cmp r0,#0
+ beq noRollSlam
+ mov r0,#0
+ str r0,[r8,#{s}]""")
+        image.sound.cue(image,'slam')
+        e('noRollSlam:')
         c=image.contacts
         front,rear=c.damage(-1,0),c.damage(-1,1)
         e(f""" ldr r0,[r8,#144]
@@ -275,7 +349,7 @@ arenaLive:
  cmp r1,#0
  bne noWallHit
  ldr r1,[r8,#40]
- cmp r1,#6
+ cmp r1,#99
  bge noWallHit
  cmp r0,#0
  movge r3,#128
@@ -297,6 +371,14 @@ arenaLive:
  add r2,r2,#1
  strge r2,[r8,#{front}]
  strlt r2,[r8,#{rear}]
+ add r3,r8,#{c.corners[0]}
+ addlt r3,r3,#8
+ ldr r0,[r3]
+ ldr r1,[r3,#4]
+ add r0,r0,#1
+ add r1,r1,#1
+ str r0,[r3]
+ str r1,[r3,#4]
  mov r0,#0
  str r0,[r8,#152]
  mov r0,#50
@@ -313,7 +395,7 @@ arenaLive:
         # Game rules decide how much speed merits a point.
         e=image.emit
         e(f""" ldr r0,[r8,#40]
- cmp r0,#6
+ cmp r0,#99
  bge endImpact
  ldr r3,[r8,#{contact.strength}]
  cmp r3,#2048
@@ -340,26 +422,40 @@ arenaLive:
  cmp r1,#4096
  blt crashSound
  ldr r0,[r8,#40]
- cmp r0,#6
+ cmp r0,#99
  bge crashSound
  mov r0,#1
  str r0,[r8,#152]
  ldr r0,[r8,#40]
  add r0,r0,#1
  str r0,[r8,#40]
-crashSound:""")
+crashSound:
+ ldr r0,[r8,#{contact.strength}]
+ cmp r0,#6144
+ bge fullCrash""")
+        image.sound.cue(image,'scrape')
+        e(' b endImpact\nfullCrash:')
         image.sound.cue(image,'crash')
         e('endImpact:')
 
     def draw_body(self,image,call,mesh,index):
-        draw_staged(image,call,mesh,[(image.contacts.damage(index,i),crush(mesh,side))
-                                     for i,side in enumerate((-1,1))])
+        c=image.contacts
+        channels=[(c.corners[index+1]+end*8+rail*4,crush(mesh,side,rail))
+                  for end,side in enumerate((-1,1)) for rail in (0,1)]
+        channels.append((c.roll.slots[index+1]+4,roof_damage(mesh)))
+        draw_staged(image,call,mesh,channels)
 
     def body_lights(self,image,call,k):
         # The headlight housings buckle with the shell. Disable their flare
         # on crushed bodywork. Let severe engine damage vent under the hood.
         e=image.emit
         tag=k+1
+        if k>=0:
+            e(f""" ldr r0,[r8,#{image.contacts.damage(k,0)}]
+ ldr r1,[r8,#{image.contacts.damage(k,1)}]
+ add r0,r0,r1
+ cmp r0,#{image.contacts.knockout}
+ bge smoke{tag}""")
         e(f""" ldr r0,[r8,#{image.contacts.damage(k,0)}]
  cmp r0,#2
  bge smoke{tag}
@@ -379,6 +475,7 @@ smoke{tag}:
 
     def footprints(self,image,call,k):
         light.draw(image,call,self.shade,shadow=True)
+        image.emit(f' ldr r0,[r8,#{image.contacts.roll.slots[k+1]}]\n cmp r0,#0\n bne conesEnd{k+1}')
         image.emit(f""" ldr r0,[r8,#{image.contacts.damage(k,0)}]
  cmp r0,#2
  bge conesEnd{k+1}""")
@@ -386,7 +483,7 @@ smoke{tag}:
         image.emit(f'conesEnd{k+1}:')
 
     def world(self,image,call):
-        ground(image,call,grade,stations=(-24,-16,0,16,24),tint=bank_color)
+        ground(image,call,grade,extent=52,stations=(-40,-24,0,24,40),tint=bank_color)
         e=image.emit
         e(""" mov r0,#0
  str r0,[r8,#32]
@@ -415,14 +512,14 @@ smoke{tag}:
  blt noSkid''')
         image.sound.cue(image,'skid')
         e('noSkid:')
-        for k,c in enumerate(((206,152,63),(157,67,48),(114,115,113))):
+        for k,c in enumerate(((216,154,43),(65,86,109),(136,133,126),(71,103,78))):
             image.pool()
             call('glPushMatrix')
             image.contacts.transform(image,call,k,ground=True)
             self.footprints(image,call,k)
             image.contacts.chassis(image,call,k)
             atlas.begin(call)
-            self.draw_body(image,call,_pack(stock(c,k==1,number=(3,4,7)[k])),k)
+            self.draw_body(image,call,_pack(stock(c,k==1,number=(3,4,7,8)[k])),k)
             atlas.end(call)
             self.body_lights(image,call,k)
             call('glPopMatrix')
@@ -461,6 +558,7 @@ smoke{tag}:
         call('glPopMatrix')
         e(yaw)
         call('glRotatex','r0',0,ONE,0)
+        image.contacts.roll.transform(image,call,-1)
         image.motion.chassis(image,call)
         self.body_lights(image,call,-1)
         call('glPopMatrix')
@@ -476,16 +574,26 @@ smoke{tag}:
         e('debrisEnd:')
         call('glPopMatrix')
         e('sparksDone:')
-        light.draw(image,call,self.lights)
+
 
     def overlay(self,image,p):
         e=image.emit
-        p.box(252,8,60,18,(25,17,14,219))
+        p.box(218,8,102,18,(10,17,23,213))
         p.color(cream)
-        # Wheel speed in km/h, capped before indexing the digit strip.
-        e(""" ldr r0,[r8,#12]
+        # Ground speed, including slide. Approximate the vector length by
+        # max + 3/8 min, then saturate the two-digit strip.
+        e(""" ldr r0,[r8,#16]
+ ldr r1,[r8,#20]
  cmp r0,#0
  rsblt r0,r0,#0
+ cmp r1,#0
+ rsblt r1,r1,#0
+ cmp r1,r0
+ movgt r2,r0
+ movgt r0,r1
+ movgt r1,r2
+ add r1,r1,r1,lsl #1
+ add r0,r0,r1,lsr #3
  mov r1,#360
  mul r2,r0,r1
  add r2,r2,#32768
@@ -493,26 +601,38 @@ smoke{tag}:
  cmp r2,#99
  movgt r2,#99
  str r2,[r8,#140]""")
-        p.box(238,213,74,18,(25,17,14,205))
+        p.box(0,27,84,17,(10,17,23,213))
         p.color(cream)
-        p.variants(tuple(f'{i:02} KM/H' for i in range(100)),self.state+140,214,248)
-        # Derive the remaining seconds from the simulation clock.
-
-        e(' ldr r0,[r8,#112]\n mov r1,#60')
-        e('seconds:\n cmp r0,#100\n blt secondsDone\n sub r0,r0,#100\n sub r1,r1,#1\n b seconds\nsecondsDone:\n str r1,[r8,#136]')
-        p.variants(tuple(f'00:{i:02}' if i<60 else '01:00' for i in range(61)),self.state+136,10,264)
+        p.variants(tuple(f'{i:02} KM/H' for i in range(100)),self.state+140,28,8)
+        p.variants(tuple(f'{i} RUNNING' for i in range(6)),self.state+136,10,224)
         e(' ldr r0,[r8,#116]\n cmp r0,#0\n beq hitDone\n ldr r1,[r8,#152]\n cmp r1,#0\n beq hitDone')
         p.color(gold)
-        p.text('+1',28,26)
+        p.text('+1',46,26)
         e('hitDone:')
+        # Small body outline and independent front/rear damage lamps.
+        p.rectangles([(288,181,20,45,(13,20,26,183)),
+                      (291,191,14,24,(158,167,174,225)),
+                      (292,195,12,10,(32,41,52,233))])
+        for end,y in enumerate((183,216)):
+            e(f""" ldr r0,[r8,#{image.contacts.damage(-1,end)}]
+ cmp r0,#2
+ bge damageHot{end}""")
+            p.box(291,y,14,7,(75,210,119,255))
+            e(f' b lampDone{end}\ndamageHot{end}:')
+            p.box(291,y,14,7,(241,85,44,255))
+            e(f'lampDone{end}:')
 
 
-game=Game(product='GZGA200071',hog='IRON.HOG',contacts=ArenaDrivers(((-5,-12,188),(16,-9,215),(-19,4,125)), masses=(1270,1840,1460)),grid_size=256,atlas=atlas,grade=grade,background=(126,126,133),sound=compose(True),extension=Arena())
+game=Game(product='GZGA200071',hog='IRON.HOG',contacts=ArenaDrivers(((-5,-24,175),(22,-16,226),(-29,4,88),(28,13,276)),
+              limit=40,octagon=True,corner_damage=True,knockout=6,roll_threshold=61500,speed=18,masses=(1270,1840,1460,1580)),grid_size=256,atlas=atlas,grade=grade,background=(106,157,201),sound=compose(True),extension=Arena())
 stadium(game)
 gear=Model()
-car=Vehicle(stock(blue,gear=gear),position=(0,0,17),max_speed=85,acceleration=8.65,turn_rate=91,grip=.58,radius=2.15)
-game.motion=DriveMotion(braking=9.0,coast=1.35,axle=gear.mesh())
-game.add(car,ChaseCamera(car,distance=6.1,height=3.10,pitch=14.0))
+car=Vehicle(stock(blue,gear=gear),position=(0,0,27),max_speed=85,acceleration=8.45,turn_rate=100,grip=.63,radius=2.15)
+game.motion=DriveMotion(mass=1620,yaw_lag=4,slip_lag=4,braking=9.25,coast=.94,
+                        throttle_lag=4,brake_rise=16,pitch_gain=1.65,camera_lag=5,
+                        camera_transfer=True,roll_gain=1.85,
+                        body=Spring(1620,165000,21300),axle=gear.mesh())
+game.add(car,ChaseCamera(car,distance=7.25,height=2.86,pitch=8.1))
 
 if __name__=='__main__':
     build(game,'IronOval',__file__)

@@ -1,4 +1,4 @@
-# Movement and contacts in Giz3D 0.2.42
+# Movement and contacts in Giz3D 0.2.47
 
 Use the high-level Game API. Each opt-in component emits ARM code at compile time. The compiler allocates the state after the game extension, publishes offsets in game.json and restores the entire block on Stop. Existing games can omit both options.
 
@@ -60,3 +60,45 @@ DriveMotion accepts a vehicle mass in kg from 400 to 4000, default 1450. For a f
 ## Verification
 
 Run bash tests/check.sh. The motion tests use independent, minimal scenes. The cadence test compares equal simulated durations at 20 and 25 fps under held input. The fixed step is 10 ms with at most ten catch-up ticks per frame. Events are sampled at frame boundaries. Different input sampling or a long stall can still change a replay.
+
+
+## Shouldered movement
+
+WalkMotion accepts aim_offset, a word-aligned byte offset into the game extension state. Supply a Q16 weight from 0 to 65536. The held control eases the target speed and turn rate down to half. The Cold Relay template uses offset 244 and the L + R chord. The same weight positions the rifle and flash without changing projection or hit radius. Omit aim_offset for standard handling.
+
+
+## Strafing with inertia
+
+Pass `strafe_key=16` to WalkMotion to assign Shift as a strafe modifier. Left and Right produce a lateral velocity while the key is held. Forward and backward motion still work. The lateral target is 3.125 m/s, with exponential acceleration and deceleration. Lateral input reduces forward thrust by a quarter before aim weighting. A spring follows lateral velocity to offset the hands and bank the camera. Release Shift to resume turning. The turn response has a short settling tail. This option adds 12 bytes of live state.
+
+## Independent shoulders and stance
+
+```python
+from giz3d.motion import WalkMotion
+from giz3d.wince import GizKeys
+
+motion = WalkMotion(strafe_keys=(GizKeys.LEFT_SHOULDER, GizKeys.RIGHT_SHOULDER),
+                    stance_keys=(GizKeys.FORWARD, GizKeys.REWIND))
+```
+
+Choose either strafe_key or strafe_keys. The pair adds 12 bytes and allows simultaneous steering and lateral movement. Cold Relay uses both shoulders together to aim. The Gizmondo Developers Guide v1.5, section 2.6, page 9 maps L to Tab (9), R to Escape (27), Forward to left Shift (normalized to 16) and Rewind to Space (32). Binding Escape in WalkMotion reserves it during gameplay. The system overlay still handles Back.
+
+The optional stance pair adds 16 bytes. At 100 Hz, pressing jump once produces a roughly 0.55 m rise and 0.67 s flight. Release before jumping again. Crouch lowers the view progressively by 0.59 m and halves movement speed. Cold Relay reduces incoming hit probability by a quarter at full crouch. The horizontal collision grid and assisted vertical aiming remain in effect. Jumping cannot clear solid grid cells.
+
+## Heavy vehicle tuning
+
+Iron Oval uses the following player settings with a top speed of 85 km/h, acceleration of 8.45, turn rate of 100 and grip of 0.63.
+
+```python
+from giz3d.motion import DriveMotion, Spring
+motion = DriveMotion(mass=1620, yaw_lag=4, slip_lag=4, braking=9.25, coast=.94,
+                     throttle_lag=4, brake_rise=16, pitch_gain=1.65, camera_lag=5,
+                     camera_transfer=True, roll_gain=1.85,
+                     body=Spring(1620, 165000, 21300))
+```
+
+At 100 Hz each lag value n applies a fraction 1/2ⁿ of the remaining correction per step, subject to integer rounding and grip limits. Values range from 1 to 5 and default to 3. Increasing throttle_lag delays engine torque, yaw_lag slows turn-in and slip_lag prolongs lateral motion. Brake pressure builds over approximately brake_rise ticks (0 to 40, default 0 for immediate application). Releasing the pedal clears pressure. The existing throttle slot stores negative brake pressure while braking. Pitch gain scales the sprung response to longitudinal speed changes. It defaults to 1 and ranges from 0.1 to 2.
+
+On a flat isolated track, apply Play until the first 50 ms sample above 40 km/h, then release it and hold Down through the first stop. V44 reached 40.90 km/h in 1.70 s and stopped in 5.58 m. V45 reached 40.77 km/h in 2.05 s and stopped in 7.67 m. Maximum nose dive was 2.45° and 3.35° respectively. These are simulation results. Grades, collisions and steering affect the result in the arena.
+
+The camera_lag shift (1 to 5, default 4) governs how quickly the chase view follows steering. In Iron Oval the lateral spring target is multiplied by roll_gain (0.25 to 3, default 1). The optional camera_transfer flag adds one quarter of longitudinal body pitch to the view with opposite sign, capped at one degree. The existing camera rotation handles this during rendering. The car can slide or rotate before the chase view catches up.

@@ -361,8 +361,11 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
   if ins&0x2000000:
    shift=(ins>>8&15)*2;t=ins&255;v=((t>>shift)|(t<<(32-shift)))&0xffffffff
   else:
-   assert not ins&0x10,(hex(ins),hex(pc-4))
-   v=r[ins&15]>>(ins>>7&31) if ins&32 else (r[ins&15]<<(ins>>7&31))&0xffffffff
+   if ins&0x10:
+    # Register-specified logical shift left. ARM uses the low byte.
+    assert not ins&0xe0 and not ins&0x100000
+    v=(r[ins&15]<<(r[ins>>8&15]&255))&0xffffffff
+   else:v=r[ins&15]>>(ins>>7&31) if ins&32 else (r[ins&15]<<(ins>>7&31))&0xffffffff
    if ins&64:
     assert not ins&32
     v=(signed(r[ins&15])>>(ins>>7&31))&0xffffffff
@@ -383,5 +386,5 @@ def run(binary,frames=6,keys=None,dt=33,callback=None,*,notifications=None,input
    assert ins&0x100000 and (ins&0x2000000 or not (ins&0xff0))
    z=(u&v)==0;negative=bool((u&v)&0x80000000)
    continue
-  r[dst]={12:u|v,3:v-u,0:u&v,1:u^v,2:u-v,4:u+v,13:v,15:~v}[op]&0xffffffff
+  r[dst]={14:u&~v,12:u|v,3:v-u,0:u&v,1:u^v,2:u-v,4:u+v,13:v,15:~v}[op]&0xffffffff
  raise RuntimeError('No exit')

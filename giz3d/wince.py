@@ -10,6 +10,17 @@ from pathlib import Path
 from .ce_image import words
 import json
 
+# Gizmondo Developer's Guide §2.6, p.9. These are the normalized VKs
+# consumed by the game after keycode() maps left Shift and Control.
+class GizKeys:
+    LEFT_SHOULDER=9    # VK_TAB
+    RIGHT_SHOULDER=27  # VK_ESCAPE
+    FORWARD=16         # VK_LSHIFT -> VK_SHIFT
+    REWIND=32          # VK_SPACE
+    PLAY=13            # VK_RETURN
+    STOP=17            # VK_LCONTROL -> VK_CONTROL
+
+
 def ordinals():
     return json.loads(Path(__file__).with_name('ce420.json').read_text())
 

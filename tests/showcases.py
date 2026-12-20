@@ -16,25 +16,25 @@ ROUTES={
            89:[13],144:[-37,-13],150:[17],151:[-17,13],208:[39,-13],223:[13],239:[-39,-13]}}
 
 
-WATCH={75:[38],104:[-38,37],117:[-37],141:[39],169:[-39],
+WATCH={12:[27],22:[-27],26:[160],29:[-160],42:[32],61:[-32,9],73:[-9],75:[38],104:[-38,37],117:[-37],141:[39],169:[-39],
        200:[37],216:[-37,38],235:[-38]}
 
 
 PRESSURE={
-    'derby':{72:[13],88:[37],116:[-37],131:[39],147:[-39],166:[37],191:[-37],
+    'derby':{72:[13],102:[37],126:[-37],131:[39],147:[-39],166:[37],191:[-37],
              215:[39],237:[-13,-39]},
     'tactical':{1:[13],26:[39],38:[-39],66:[37],94:[-37],117:[39],133:[-39,38],
                 198:[-38],233:[-13]}}
 
 
 def replay(name,folder=None,watch=False,route=''):
-    if watch:
+    if watch or route=='watch':
         route='watch'
     prefix=route+'-' if route else ''
     inputs=ROUTES[name]
     frames=240
     if route=='win':
-        file,frames=('win-fps.json',344) if name=='tactical' else ('win-car.json',392)
+        file,frames=('win-fps.json',192) if name=='tactical' else ('win-car.json',808)
         recorded=json.loads(Path(__file__).with_name(file).read_text())
         inputs={int(frame):keys for frame,keys in recorded.items()}
     elif route=='pressure':
@@ -60,7 +60,13 @@ def replay(name,folder=None,watch=False,route=''):
     def draw(i,mode,n):
         metrics[i,0]+=1
         metrics[i,1]+=n//3 if mode==4 else n-2
+    recovery=[]
+    survivors=[]
     def observe(i,rd):
+        if name=='derby':survivors.append(rd(state+136))
+        if route=='pressure' and name=='derby':
+            slot=state+meta['drivers']['roll'][4]
+            recovery.append((rd(slot),rd(slot+4),rd(state+12)))
         for j,off in enumerate((40,120,124)):
             metrics[i,j+3]=rd(state+off)
     def upload(i,n):
@@ -81,12 +87,22 @@ def replay(name,folder=None,watch=False,route=''):
     assert len(pcm)==(frames*50*11025//512000)*512 and max(pcm)>160 and min(pcm)<96
     assert metrics[0,2]==223914 and not metrics[1:,2].any()
     assert metrics[:,0].max()<=59 and metrics[:,1].max()<=3800
-    if watch:
+    if watch or route=='watch':
         assert not metrics[:,3].any() and metrics[:,4].max()>0
+    elif recovery:
+        # A rival tips over and recovers. The stationary player earns no hits.
+        assert not metrics[:72,3].any()
+        assert recovery[80][0]==1 and recovery[110][0]==2
+        assert any(a==0 and 4096<v<32768 for a,roof,v in recovery[120:])
     else:
         assert metrics[:,3].max()>0
     if route=='win':
-        assert metrics[-1,3]==6 and metrics[-1,5]==1
+        assert metrics[-1,5]==1
+        if name=='derby':
+            assert survivors[0]==5 and survivors[-1]==1
+            assert all(a>=b for a,b in zip(survivors,survivors[1:]))
+        else:
+            assert metrics[-1,3]==6
     if route=='pressure' and name=='derby':
         assert metrics[:72,4].max()>0 and not metrics[:72,3].any()
     if folder:
